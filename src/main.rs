@@ -292,7 +292,7 @@ fn run() -> Result<()> {
         return wake::run(&args[1..]);
     }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h") {
-        println!("Labencio — remote lab management\nlabencio list\nlabencio sync-ssh [--local] [--check|--apply]\nlabencio onboard [--check|--apply] [--passwordless-sudo] [--no-wake] [USER@]HOST.local\nlabencio status [HOST]\nlabencio external [--apply] HOST\nlabencio pxe [--check] HOST\nlabencio wake [setup] HOST\nlabencio kvm|power-on|power-off|reboot|bios HOST\nAMT bios opens KVM and resets into firmware setup. Power-off, reboot and bios are abrupt.");
+        println!("Labencio — remote lab management\nlabencio list\nlabencio sync-ssh [--local] [--check|--apply]\nlabencio onboard [--check|--apply] [--passwordless-sudo] [--no-wake] [USER@]HOST.local\nlabencio status [HOST]\nlabencio external HOST [status|on|off]\nlabencio pxe [--check] HOST\nlabencio wake [setup] HOST\nlabencio kvm|power-on|power-off|reboot|bios HOST\nAMT bios opens KVM and resets into firmware setup. Power-off, reboot and bios are abrupt.");
         return Ok(());
     }
     let inventory = args == ["list"] || args == ["status"];

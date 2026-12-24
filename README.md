@@ -129,15 +129,24 @@ The integration tests use loopback simulators. They need Python 3 and pexpect. T
 
 Use `labencio pxe --check node` while the installed Linux OS is reachable via SSH. Check that the selected firmware entry is correct. `labencio pxe node` asks for confirmation and uses sudo and efibootmgr to set BootNext. An existing BootNext or ambiguous selection stops the command. Keep the local OS first in BootOrder. The command leaves the machine running. Arrange the installation VLAN before restarting. Switch configuration and AMT relay setup remain separate.
 
-## Enable external SSH for a home lab host
+## Control external SSH for a home lab host
 
 Set router and bastion in networks.toml to your SSH aliases.
 Run from the home LAN with a trusted SSH key and an existing wake registration.
 
-    labencio external HOST
-    labencio external --apply HOST
+    labencio external HOST status
+    labencio external HOST on
+    labencio external HOST off
 
-The first command previews missing entries. The second adds only the host /32
+Status reads the router allowlist. It does not test a login. Off removes
+the exact static allowlist entry for new bastion SSH connections. It leaves
+existing sessions, LAN access and WireGuard routes alone. Both operations
+require a matching static DHCP reservation and work with the target offline.
+Permission changes persist until explicitly changed. Keep another access
+path available when disabling a relay.
+
+Run `labencio external HOST` for a preview. On requires direct SSH access
+and adds only the host /32
 to the existing single-peer WireGuard config and live routes on the Linux bastion,
 and the reserved IP to the configured RouterOS firewall list. This adapter assumes
 a bound static DHCP lease and a forwarding rule matching the configured
