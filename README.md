@@ -13,7 +13,7 @@ has an ad hoc signature and is not notarized by Apple.
 
 From the download directory, set the archive name to match your platform.
 
-    archive=labencio-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+    archive=labencio-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
     grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &&
         tar -xzf "$archive" &&
         cd "${archive%.tar.gz}" &&
