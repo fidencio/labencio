@@ -1,0 +1,54 @@
+name: Build release archives
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - runner: macos-26
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Test and package the native binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal
+          export RUSTUP_TOOLCHAIN=1.95.0
+          rustc -vV | grep -Fx "host: $TARGET"
+          cargo build --locked --release
+          cargo test --locked --release
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          dir="labencio-v$version-$TARGET"
+          mkdir "$dir"
+          cp target/release/labencio README.md *.example.toml "$dir/"
+          "$dir/labencio" --version | grep -Fx "labencio $version"
+          "$dir/labencio" --help
+          file "$dir/labencio"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            codesign --verify "$dir/labencio"
+            vtool -show-build "$dir/labencio"
+          else
+            ldd "$dir/labencio"
+          fi
+          tar -czf "$dir.tar.gz" "$dir"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: labencio-${{ matrix.target }}
+          path: labencio-v*.tar.gz
+          if-no-files-found: error

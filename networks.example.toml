@@ -1,0 +1,10 @@
+subnet = "10.52.0.0/24"
+gateway = "10.52.0.1"
+router = "router"
+bridge = "lan"
+bastion = "jump"
+wireguard = "wg-lab"
+bastion_ip = "10.53.0.1"
+peer_ip = "10.53.0.2"
+firewall_list = "lab-access"
+ssh_port = 22

@@ -1,0 +1,15 @@
+[hosts.node]
+ip = "10.52.0.10"
+user = "operator"
+host_key_alias = "node.local"
+ethernet_mac = "02:00:00:00:00:10"
+wake = true
+# console = "node-amt"
+# power = "node-amt"
+# boot = "node-amt"
+
+# Only enable plaintext AMT on a trusted network.
+# [providers.node-amt]
+# type = "amt"
+# address = "ssh:node"
+# allow_plaintext = true

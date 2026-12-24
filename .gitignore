@@ -1,0 +1,8 @@
+/target
+/build.log
+__pycache__/
+*.pyc
+/config.toml
+/networks.toml
+/inventory.toml
+.labencio-backup-*
