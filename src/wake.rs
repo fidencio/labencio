@@ -152,24 +152,41 @@ pub(super) fn ssh_status(host: &str, via: Option<&str>) -> &'static str {
     if !valid_host(host) {
         return "INVALID HOST";
     }
+    let first = probe(host, via);
+    if first != "TIMEOUT" {
+        return first;
+    }
+    // A transient timeout can coincide with the initial burst of fleet logins.
+    // Retry just this read-only check, never a management operation.
+    thread::sleep(Duration::from_millis(300));
+    probe(host, via)
+}
+
+fn probe(host: &str, via: Option<&str>) -> &'static str {
     let mut client = ssh();
     client.args([
         "-S",
         "none",
         "-o",
-        "ConnectTimeout=6",
+        if via.is_some() {
+            "ConnectTimeout=12"
+        } else {
+            "ConnectTimeout=6"
+        },
         "-o",
         "ClearAllForwardings=yes",
     ]);
     if let Some(jump) = via {
         // Explicit proxy so the inner SSH also fails closed without prompting.
         client.arg("-o").arg(format!(
-            "ProxyCommand=ssh -S none -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 -W %h:%p {jump}"
+            "ProxyCommand=ssh -S none -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -W %h:%p {jump}"
         ));
     } else {
         client.args(["-o", "ProxyCommand=none", "-o", "ProxyJump=none"]);
     }
-    let reply = match run_ssh(client, host, "true", Duration::from_secs(9)) {
+    // The outer SSH deadline includes the bastion handshake and target login.
+    let seconds = if via.is_some() { 16 } else { 9 };
+    let reply = match run_ssh(client, host, "true", Duration::from_secs(seconds)) {
         Ok(Some(reply)) => reply,
         Ok(None) => return "TIMEOUT",
         Err(_) => return "CHECK FAILED",
@@ -184,9 +201,11 @@ pub(super) fn ssh_status(host: &str, via: Option<&str>) -> &'static str {
         "AUTH ERROR"
     } else if err.contains("could not resolve") {
         "DNS ERROR"
+    } else if err.contains("timed out") || err.contains("connection timeout") {
+        "TIMEOUT"
     } else if err.contains("refused") {
         "SSH REFUSED"
-    } else if err.contains("no route") || err.contains("unreachable") || err.contains("timed out") {
+    } else if err.contains("no route") || err.contains("unreachable") {
         "UNREACHABLE"
     } else {
         "SSH ERROR"

@@ -56,7 +56,7 @@ Run `labencio status` for direct and external SSH results across inventory machi
 
 Both `labencio list` and `labencio status` show configured AMT web URLs for direct use on the trusted LAN. SSH reachability through a bastion does not imply remote AMT access.
 
-Each route uses a fresh noninteractive SSH connection to run `true`, with a nine-second limit. Internal checks bypass SSH proxies. External checks go through the specified bastion even on the LAN. UP means the login succeeded. UNREACHABLE can also mean a blocked route or a failed jump host. The remaining columns describe registered wake and management capabilities. The overview never sends wake packets or requests AMT credentials. Use `labencio status HOST` for detailed provider status.
+Each route uses a fresh noninteractive SSH connection to run `true`, with a nine-second limit for direct access or 16 seconds via the bastion. A timeout gets one retry after 300 ms. A second timeout is reported as TIMEOUT. SSH authentication and host-key failures are never retried. Internal checks bypass SSH proxies. External checks go through the specified bastion even on the LAN. UP means the login succeeded. UNREACHABLE can also mean a blocked route or a failed jump host. The remaining columns describe registered wake and management capabilities. The overview never sends wake packets or requests AMT credentials. Use `labencio status HOST` for detailed provider status.
 
 ## Wake-on-LAN
 

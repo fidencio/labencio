@@ -11,6 +11,11 @@ with tempfile.TemporaryDirectory() as d:
     ssh.write_text("""#!/bin/sh
 echo "$*" >> "$HOME/calls"
 case "$*" in
+  *"ProxyCommand=ssh "*"flaky true")
+    if test -f "$HOME/retried"; then exit 0; fi
+    : > "$HOME/retried"
+    echo "Connection timed out during banner exchange" >&2 ;;
+  *"persistent true") echo "Connection timeout" >&2 ;;
   *"ProxyCommand=ssh "*"via.example"*"up true") echo "Connection refused" >&2 ;;
   *"up true") exit 0 ;;
   *"denied true") echo 'Permission denied' >&2 ;;
@@ -40,4 +45,14 @@ exit 255
     config.write_text('status_bastion="bad;alias"\n[hosts]\n[providers]\n')
     assert subprocess.run(['target/release/labencio','status'],env=env,capture_output=True).returncode
     assert calls.read_text().splitlines()==lines
-    print('Fleet status passed')
+    config.write_text('status_bastion="via.example"\n[hosts.flaky]\n[hosts.persistent]\n')
+    calls.write_text('')
+    out=subprocess.check_output(['target/release/labencio','status'],env=env,text=True,timeout=8)
+    lines=calls.read_text().splitlines()
+    assert 'flaky UNREACHABLE UP' in ' '.join(out.split()),out
+    assert 'persistent TIMEOUT TIMEOUT' in ' '.join(out.split()),out
+    assert sum('flaky true' in c for c in lines)==3
+    assert sum('persistent true' in c for c in lines)==4
+    assert all('ConnectTimeout=12' in c for c in lines if 'ProxyCommand=ssh ' in c)
+    assert len(lines)==15,lines
+    print('Fleet status and bounded retry passed')
