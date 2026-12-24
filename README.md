@@ -13,7 +13,7 @@ has an ad hoc signature and is not notarized by Apple.
 
 From the download directory, set the archive name to match your platform.
 
-    archive=labencio-v0.1.1-x86_64-unknown-linux-gnu.tar.gz
+    archive=labencio-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
     grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &&
         tar -xzf "$archive" &&
         cd "${archive%.tar.gz}" &&
@@ -184,3 +184,81 @@ account needs Python 3 and OpenSSH. Labencio manages a marked section of
 Conflicting entries are refused. Existing nonempty files are backed up.
 Authentication and host trust remain local to each machine. Retry --apply
 after offline hosts return. There is no background synchronization.
+
+## Experimental isolated installation
+
+Use only with a TL-SG108E v6 on a trusted LAN. The switch uses plain HTTP.
+Keep the workstation on the normal LAN. Copy the optional [pxe] section from
+networks.example.toml into networks.toml. Set the server inventory name,
+NAS tree, switch address, VLAN ID and isolated subnet. Labencio reads the
+server IP and Ethernet MAC from inventory and discovers its interface.
+Older releases reject the new section. Upgrade before adding it.
+Use a dedicated switch with 802.1Q enabled, only VLAN 1, all eight ports
+untagged with PVID 1, and no link aggregation. Leave the uplink untouched.
+Run one installation at a time and avoid concurrent switch administration.
+
+The workstation requires Python 3.11+ and OpenSSH. The target needs Intel AMT
+with DHCP, an active amd64 UEFI network entry, SSH host trust, a matching
+inventory MAC and noninteractive sudo for ip, efibootmgr and systemctl.
+The Linux server needs interactive sudo, systemd-run with --expand-environment,
+iproute2, util-linux, dnsmasq, BusyBox httpd, curl with TFTP, grub-script-check
+and Python 3. Its local tree must contain tftp/bootx64.efi, grubx64.efi,
+both grub.cfg and grub/grub.cfg under tftp, and http/ containing the Ubuntu
+kernels, initrds and ISOs referenced by the interactive menu. The server
+rewrites the server inventory IP on port 8080 in a temporary copy. The live Ubuntu menu masks systemd sleep, suspend and
+hibernation targets for the installer session only. No WAN is provided.
+
+    labencio install --ports node
+    labencio install --check-switch node
+    labencio install --check node
+    labencio install --test node
+    labencio install node
+
+On Linux with PyGObject and libsecret, set `switch_keyring = true` in
+`[pxe]` in networks.toml to remember the switch login. The first successful
+switch check saves the password after validating both VLAN pages. The unlocked
+desktop keyring supplies it on later runs, including restore. To replace it,
+delete the matching “Labencio switch” item in Passwords and Keys and run
+the check again. The switch still uses HTTP. SSH sudo and AMT are separate.
+
+Run `labencio install node` from the workstation on the uplink side of the switch.
+It discovers the target, server and uplink ports automatically. Use `--ports` only for a standalone lookup.
+Labencio measures packet
+counter changes during 512 KiB and 1 MiB SSH transfers from each machine,
+checking the wired MACs against inventory. Both paths must agree on the
+same uplink. This infers the incoming switch port and cannot distinguish
+a directly attached host from one behind a downstream switch. Use dedicated
+host ports.
+
+`--check`, `--test` and live installs verify the discovered ports. Test and
+install repeat discovery immediately before staging the address and changing
+VLANs. Busy links, changed mappings, or inconsistent samples stop the operation.
+Retry on a quiet LAN. The switch-only check just reads VLANs. Before the
+first switch write, Labencio records all three ports and session identity
+under `$XDG_STATE_HOME/labencio` (default `~/.local/state/labencio`).
+Use `--restore` from the same workstation if interrupted. Recovery validates
+the saved mapping without needing the target online. Successful cleanup
+removes the record.
+
+Discovery and checks leave network configuration unchanged. Login may replace a browser
+session. The `--test` command temporarily moves the target to the isolated VLAN,
+checks its SSH identity and NIC through the server, restores the original
+switch settings and verifies normal SSH. It skips DHCP, TFTP, HTTP, KVM
+and all boot changes. Keep the terminal open during the test.
+
+The live install command asks for confirmation, starts an isolated temporary
+server, stages a three-minute secondary client address, moves the target port
+and verifies SSH over the isolated link before setting BootNext and rebooting.
+Only the operator selects an installer or confirms disk changes. Close KVM or interrupt the viewer with Ctrl+C,
+then press Enter to reconnect. Type finish only after the installer no longer
+needs its network and the one-time boot has been consumed. Renew the switch
+login if asked. The server has a three-hour limit. The switch retains changes
+across power loss. If interrupted after boot is requested, isolation stays
+in place to avoid an unintended network boot on the home LAN.
+
+    labencio install --restore node
+
+Use this recovery command after confirming the target will boot locally.
+It handles known partial states, verifies the original table and stops the
+temporary server. For manual recovery restore the target as untagged on
+VLAN 1 first, set its PVID to 1, then delete only the temporary VLAN.

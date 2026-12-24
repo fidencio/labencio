@@ -8,3 +8,13 @@ bastion_ip = "10.53.0.1"
 peer_ip = "10.53.0.2"
 firewall_list = "lab-access"
 ssh_port = 22
+
+# Optional isolated installation network. Add the server to inventory first.
+[pxe]
+server = "nas"
+tree = "/srv/nas/netboot"
+switch = "10.52.0.20"
+vlan = 100
+subnet = "192.168.100.0/24"
+# username = "admin"
+# switch_keyring = true  # Linux with PyGObject and libsecret

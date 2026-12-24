@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 
-fn select(list: &str) -> Result<&str> {
+pub(crate) fn select(list: &str) -> Result<&str> {
     ensure!(
         !list.lines().any(|l| l.starts_with("BootNext:")),
         "An existing BootNext is pending. Leave it intact"

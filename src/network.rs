@@ -12,6 +12,7 @@ pub(super) struct Network {
     pub wireguard: String,
     pub bastion_ip: Ipv4Addr,
     pub peer_ip: Ipv4Addr,
+    pub pxe: Option<install::Pxe>,
     pub ssh_port: u16,
 }
 
