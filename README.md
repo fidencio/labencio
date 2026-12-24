@@ -167,7 +167,9 @@ with `ssh user@machine.local`. Configure the router and bastion as for the exter
 Review the plan and type the requested confirmation. Use --apply to skip
 that confirmation. Onboarding reserves the current lease, adds a workstation
 SSH alias with a bastion fallback, registers the host, sets up wired wake
-unless --no-wake is given, provisions external SSH and refreshes LAN aliases.
+unless --no-wake is given, and refreshes LAN aliases. Onboarding leaves
+bastion permissions unchanged by default. Pass --external to explicitly
+enable external SSH or use `labencio external HOST on` later.
 Detected AMT on port 16992 creates a trusted-LAN plaintext profile for new
 hosts. Firmware provisioning is separate. Wake setup may prompt for sudo.
 Only add --passwordless-sudo to grant unrestricted passwordless root access.

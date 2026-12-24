@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const USAGE: &str =
-    "labencio onboard [--check|--apply] [--passwordless-sudo] [--no-wake] [USER@]HOST.local";
+    "labencio onboard [--check|--apply] [--passwordless-sudo] [--no-wake] [--external] [USER@]HOST.local";
 fn simple(s: &str) -> bool {
     wake::valid_host(s) && !s.contains('.') && s.len() <= 63
 }
@@ -135,12 +135,14 @@ fn amt(ip: Ipv4Addr) -> bool {
 
 pub(super) fn run(args: &[String], cfg: &Config) -> Result<()> {
     let mut target = None;
+    let mut provision = false;
     let (mut apply, mut check, mut grant, mut wol) = (false, false, false, true);
     for a in args {
         match a.as_str() {
             "--apply" => apply = true,
             "--check" => check = true,
             "--passwordless-sudo" => grant = true,
+            "--external" => provision = true,
             "--no-wake" => wol = false,
             "--help" | "-h" => {
                 println!("{USAGE}");
@@ -317,8 +319,13 @@ pub(super) fn run(args: &[String], cfg: &Config) -> Result<()> {
             "not detected"
         }
     );
+    let access = if provision {
+        format!("verify/provision via {jump}")
+    } else {
+        "unchanged".into()
+    };
     println!(
-        "Wake: {}   Passwordless sudo: {}   External SSH: verify/provision via {jump}",
+        "Wake: {}   Passwordless sudo: {}   External SSH: {access}",
         if wol { "configure" } else { "skip" },
         if *sudo == "yes" {
             "available"
@@ -382,7 +389,9 @@ pub(super) fn run(args: &[String], cfg: &Config) -> Result<()> {
     if wol {
         wake::run(&["setup".into(), name.into()])?;
     }
-    external::run(&["--apply".into(), name.into()], &read_config(false)?)?;
+    if provision {
+        external::run(&[name.into(), "on".into()], &read_config(false)?)?;
+    }
     sync::run(&["--apply".into()], &read_config(false)?)?;
     println!("Onboarded {name}. Run labencio status to view the fleet.");
     Ok(())
