@@ -249,12 +249,6 @@ fn run() -> Result<()> {
     if args.first().is_some_and(|s| s == "install") {
         return install::run(&args[1..]);
     }
-    if args == ["install-select"] {
-        use std::io::Read;
-        let list = io::read_to_string(io::stdin().take(65536))?;
-        println!("{}", &pxe::select(&list)?[4..8]);
-        return Ok(());
-    }
     if args == ["--version"] || args == ["-V"] {
         println!("labencio {}", env!("CARGO_PKG_VERSION"));
         return Ok(());

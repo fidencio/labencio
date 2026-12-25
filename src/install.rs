@@ -1,7 +1,22 @@
+mod switch;
 use super::*;
-use std::os::unix::process::CommandExt;
+use serde::Serialize;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+use switch::{baseline, Plan, Stats, Switch, Vlan};
 
-#[derive(Deserialize, serde::Serialize)]
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+fn check_interrupt() -> Result<()> {
+    ensure!(
+        !INTERRUPTED.swap(false, Ordering::SeqCst),
+        "Installation interrupted"
+    );
+    Ok(())
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Pxe {
     server: String,
@@ -15,72 +30,588 @@ pub(super) struct Pxe {
     switch_keyring: bool,
 }
 
-#[derive(serde::Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct Ports {
+    port: u8,
+    server_port: u8,
+    uplink_port: u8,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Debug)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    switch: Ipv4Addr,
+    server: String,
+    vlan: u16,
+    target: String,
+    mac: String,
+    port: u8,
+    server_port: u8,
+    uplink_port: u8,
+}
+impl Record {
+    fn new(p: &Pxe, target: &str, mac: &str, ports: Ports) -> Self {
+        Self {
+            switch: p.switch,
+            server: p.server.clone(),
+            vlan: p.vlan,
+            target: target.into(),
+            mac: mac.into(),
+            port: ports.port,
+            server_port: ports.server_port,
+            uplink_port: ports.uplink_port,
+        }
+    }
+    fn save(&self, path: &Path) -> Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        let dir = path.parent().context("Missing recovery directory")?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let mut f = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut f, self)?;
+        f.as_file().sync_all()?;
+        f.persist_noclobber(path)?;
+        fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    }
+    fn load(path: &Path, p: &Pxe, target: &str, mac: &str) -> Result<Ports> {
+        let r: Self =
+            serde_json::from_slice(&fs::read(path).context("No saved installation session")?)?;
+        let ports = Ports {
+            port: r.port,
+            server_port: r.server_port,
+            uplink_port: r.uplink_port,
+        };
+        ensure!(
+            r == Self::new(p, target, mac, ports),
+            "Recovery record belongs to a different target or switch configuration"
+        );
+        Ok(ports)
+    }
+}
+
+fn ssh() -> Command {
+    let mut c = Command::new("ssh");
+    c.args([
+        "-oBatchMode=yes",
+        "-oStrictHostKeyChecking=yes",
+        "-oConnectTimeout=6",
+        "-oServerAliveInterval=8",
+        "-oServerAliveCountMax=2",
+    ]);
+    c
+}
+fn checked(c: &mut Command) -> Result<()> {
+    ensure!(
+        c.status()?.success(),
+        "{} failed",
+        c.get_program().to_string_lossy()
+    );
+    Ok(())
+}
+fn output(c: &mut Command) -> Result<String> {
+    let out = c.output()?;
+    ensure!(
+        out.status.success(),
+        "{} failed: {}",
+        c.get_program().to_string_lossy(),
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(String::from_utf8(out.stdout)?
+        .trim_end_matches('\n')
+        .to_owned())
+}
+fn remote(host: &str, script: &str) -> Result<String> {
+    output(ssh().args([host, script]))
+}
+fn quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+fn interface(host: &str, mac: &str) -> Result<String> {
+    ensure!(wake::valid_mac(mac), "Invalid MAC");
+    let nic = remote(
+        host,
+        &format!("grep -ilx {mac} /sys/class/net/*/address | cut -d/ -f5"),
+    )?;
+    ensure!(
+        !nic.is_empty()
+            && nic
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
+        "{host} NIC does not match inventory"
+    );
+    Ok(nic)
+}
+fn infer(before: Stats, after: Stats, size: usize) -> Result<(u8, u8)> {
+    let min = (size / 1500) as u64;
+    let mut pair = [None; 2];
+    for (i, ((link, rx, tx), (end, r, t))) in before.into_iter().zip(after).enumerate() {
+        ensure!(
+            link == end && r >= rx && t >= tx,
+            "Link or counter reset during check"
+        );
+        for (slot, delta) in pair.iter_mut().zip([r - rx, t - tx]) {
+            if delta >= min {
+                ensure!(
+                    link != 0 && delta <= min * 3 / 2 && slot.is_none(),
+                    "Ambiguous switch traffic. Retry on a quiet LAN"
+                );
+                *slot = Some((i as u8 + 1, delta));
+            }
+        }
+    }
+    let [Some((src, rx)), Some((up, tx))] = pair else {
+        bail!("Incomplete switch counters. Retry on a quiet LAN")
+    };
+    ensure!(
+        src != up && rx.abs_diff(tx) <= min / 10,
+        "Inconsistent switch path"
+    );
+    Ok((src, up))
+}
+
+fn discover(sw: &Switch, host: &str, mac: &str, nic: Option<&str>) -> Result<(u8, u8)> {
+    ensure!(wake::valid_mac(mac), "Invalid Ethernet MAC");
+    let guard = r#"set -e; set -- $SSH_CONNECTION; nic=$(ip -o -4 route get "$1" from "$3" | awk '{for(i=1;i<NF;i++) if($i=="dev") print $(i+1)}'); "#;
+    let check = nic
+        .map(|n| format!("test \"$nic\" = {}; ", quote(n)))
+        .unwrap_or_default();
+    let sample = |size: usize| -> Result<(u8, u8)> {
+        check_interrupt()?;
+        let before = sw.counters()?;
+        let cmd=format!("{guard}test \"$(cat /sys/class/net/$nic/address)\" = {mac}; {check}head -c {size} /dev/zero");
+        let o = ssh()
+            .args(["-oCompression=no", "-oControlPath=none", host, &cmd])
+            .output()?;
+        ensure!(
+            o.status.success() && o.stdout.len() == size,
+            "{host}: incomplete SSH transfer or incorrect Ethernet interface"
+        );
+        sleep(Duration::from_millis(350));
+        infer(before, sw.counters()?, size)
+    };
+    let pair = sample(524288)?;
+    ensure!(pair == sample(1048576)?, "Inconsistent port for {host}");
+    Ok(pair)
+}
+
 struct Session<'a> {
-    #[serde(flatten)]
-    pxe: &'a Pxe,
-    lan: &'a str,
-    original_ip: Option<Ipv4Addr>,
-    server_mac: Option<&'a str>,
+    p: &'a Pxe,
+    target: &'a str,
+    mac: &'a str,
+    server_mac: &'a str,
+    hostkey: &'a str,
+    user: &'a str,
+    record: &'a Path,
+}
+impl Session<'_> {
+    fn ports(&self, sw: &Switch, nic: Option<&str>) -> Result<Ports> {
+        let (port, uplink_port) = discover(sw, self.target, self.mac, None)?;
+        let (server_port, other) = discover(sw, &self.p.server, self.server_mac, nic)?;
+        let ports = Ports {
+            port,
+            server_port,
+            uplink_port,
+        };
+        ensure!(other == uplink_port, "Expected a common uplink");
+        Plan::new(ports, self.p.vlan)?;
+        println!(
+            "Detected {} on port {port}, {} on port {server_port}, uplink on port {uplink_port}",
+            self.target, self.p.server
+        );
+        Ok(ports)
+    }
+    fn isolated(&self, cmd: &str) -> Command {
+        let mut c = ssh();
+        c.args([
+            "-oHostname=127.0.0.1",
+            "-oProxyJump=none",
+            "-oControlPath=none",
+            &format!("-oHostKeyAlias={}", self.hostkey),
+            "-p",
+            "22022",
+            "-l",
+            self.user,
+            self.target,
+            cmd,
+        ]);
+        c
+    }
+    fn restore(&self) -> Result<()> {
+        let ports = Record::load(self.record, self.p, self.target, self.mac)?;
+        let plan = Plan::new(ports, self.p.vlan)?;
+        let sw = Switch::login(self.p)?;
+        println!(
+            "Restoring {} port {} from VLAN {}",
+            self.target, ports.port, self.p.vlan
+        );
+        confirm("restore", self.target)?;
+        plan.transition(&sw, true)?;
+        checked(ssh().args(["-tt",&self.p.server,"if systemctl is-active --quiet labencio-install.service; then sudo systemctl stop labencio-install.service; fi"]))?;
+        fs::remove_file(self.record)?;
+        Ok(())
+    }
+}
+fn confirm(op: &str, target: &str) -> Result<()> {
+    let expected = format!("{op} {target}");
+    print!("Type '{expected}' to continue: ");
+    io::stdout().flush()?;
+    let mut line = String::new();
+    io::stdin().read_line(&mut line)?;
+    ensure!(line.trim() == expected, "Cancelled");
+    Ok(())
+}
+fn subnet(pxe: &str, lan: &str) -> Result<(Ipv4Addr, Ipv4Addr)> {
+    let base: Ipv4Addr = pxe
+        .strip_suffix("/24")
+        .context("Expected private /24")?
+        .parse()?;
+    let (addr, bits) = lan.split_once('/').context("Missing LAN subnet")?;
+    let mask = u32::MAX << (32 - bits.parse::<u32>()?.min(24));
+    let ip = u32::from(base);
+    ensure!(
+        base.is_private()
+            && ip & 255 == 0
+            && ip & mask != u32::from(addr.parse::<Ipv4Addr>()?) & mask,
+        "Use a separate private /24"
+    );
+    Ok(((ip + 1).into(), (ip + 2).into()))
 }
 
 pub fn run(args: &[String]) -> Result<()> {
     let (mode, name) = match args {
-        [name] => ("install", name),
+        [name] if !name.starts_with('-') => ("install", name),
         [flag, name]
-            if flag == "--ports"
-                || flag == "--check-switch"
-                || flag == "--check"
-                || flag == "--restore"
-                || flag == "--test" =>
+            if matches!(
+                flag.as_str(),
+                "--ports" | "--check-switch" | "--check" | "--restore" | "--test"
+            ) =>
         {
             (flag.as_str(), name)
         }
         _ => bail!("Expected install [--ports|--check-switch|--check|--test|--restore] HOST"),
     };
-    ensure!(wake::valid_host(name), "Invalid host");
+    ensure!(wake::valid_host(name), "Invalid target");
     let cfg = read_config(false)?;
     let host = cfg.hosts.get(name).context("Unknown target")?;
     let mac = host
         .ethernet_mac
         .as_deref()
-        .context("Missing Ethernet MAC")?;
-    ensure!(wake::valid_mac(mac), "Invalid MAC");
+        .context("Missing Ethernet MAC")?
+        .to_lowercase();
     let net = cfg.net()?;
-    let pxe = net
+    let p = net
         .pxe
         .as_ref()
         .context("Configure [pxe] in networks.toml")?;
-    net.client(pxe.switch)?;
-    let server = cfg.hosts.get(&pxe.server);
-    let session = Session {
-        pxe,
-        lan: &net.subnet,
-        original_ip: server.and_then(|h| h.ip),
-        server_mac: server.and_then(|h| h.ethernet_mac.as_deref()),
-    };
-    if !matches!(mode, "--restore" | "--check-switch") {
+    net.client(p.switch)?;
+    ensure!(
+        p.switch.is_private()
+            && wake::valid_host(&p.server)
+            && &p.server != name
+            && wake::valid_mac(&mac),
+        "Invalid switch, server or MAC"
+    );
+    if mode == "--check-switch" {
         ensure!(
-            session.server_mac.is_some_and(wake::valid_mac),
-            "Missing or invalid server Ethernet MAC"
+            Switch::login(p)?.read()? == baseline(),
+            "Unexpected VLAN baseline"
         );
-        session
-            .original_ip
-            .context("Missing PXE server inventory IP")?;
+        println!("Switch matches saved baseline. No settings changed.");
+        return Ok(());
     }
-    // Keep the session controller in the foreground on Ctrl+C.
-    let error = Command::new("python3")
-        .args(["-c", include_str!("install.py")])
-        .arg(env::current_exe()?)
-        .arg(toml::to_string(&session)?)
-        .args([
-            name.as_str(),
-            mac,
-            host.host_key_alias.as_deref().unwrap_or(name),
-            host.user.as_deref().context("Missing SSH user")?,
-            mode,
-        ])
-        .env("LABENCIO_SERVER_SCRIPT", include_str!("install-server.sh"))
-        .exec();
-    Err(error).context("Start installation controller")
+    let root = env::var_os("XDG_STATE_HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))
+        .context("Missing state directory")?;
+    let record = root.join(format!("labencio/install-{}.json", p.switch));
+    let server = cfg.hosts.get(&p.server);
+    let server_mac = server
+        .and_then(|h| h.ethernet_mac.as_deref())
+        .unwrap_or_default()
+        .to_lowercase();
+    let s = Session {
+        p,
+        target: name,
+        mac: &mac,
+        server_mac: &server_mac,
+        hostkey: host.host_key_alias.as_deref().unwrap_or(name),
+        user: host.user.as_deref().context("Missing SSH user")?,
+        record: &record,
+    };
+    if mode == "--restore" {
+        return s.restore();
+    }
+    ensure!(
+        wake::valid_mac(&server_mac),
+        "Missing or invalid server Ethernet MAC"
+    );
+    if mode == "--ports" {
+        s.ports(&Switch::login(p)?, None)?;
+        return Ok(());
+    }
+    ensure!(
+        !record.try_exists()?,
+        "Unfinished session. Inspect {} before --restore",
+        record.display()
+    );
+    let original = server.and_then(|h| h.ip).context("Missing server IP")?;
+    let (ip, client) = subnet(&p.subnet, &net.subnet)?;
+    let tree = &p.tree;
+    ensure!(
+        tree.starts_with('/')
+            && tree
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b)),
+        "Invalid NAS path"
+    );
+    let device = interface(&p.server, &server_mac)?;
+    remote(&p.server,&format!("set -e; test -r {tree}/tftp/bootx64.efi; test -r {tree}/tftp/grub/grub.cfg; test -d {tree}/http; test ! -e /run/labencio-install; test -x /usr/lib/systemd/systemd-socket-proxyd; for t in dnsmasq busybox grub-script-check setpriv curl ip systemd-socket-activate; do command -v \"$t\"; done"))?;
+    let iface = interface(name, &mac)?;
+    pxe::run(&["--check".into(), name.clone()])?;
+    let sw = Switch::login(p)?;
+    ensure!(
+        sw.read()? == baseline(),
+        "Expected only VLAN 1, all eight ports untagged with PVID 1"
+    );
+    let ports = s.ports(&sw, Some(&device))?;
+    let plan = Plan::new(ports, p.vlan)?;
+    if mode == "--check" {
+        println!("Read-only checks passed. Port mappings match.");
+        return Ok(());
+    }
+    let testing = mode == "--test";
+    if testing {
+        println!("Temporary loss of target LAN access. No reboot or PXE.");
+    } else {
+        println!("Keep this terminal open until the installer has finished.");
+    }
+    confirm(if testing { "test" } else { "install" }, name)?;
+    ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::SeqCst))?;
+    let tmp = tempfile::tempdir()?;
+    let ctl = tmp.path().join("ssh");
+    let token = format!(
+        "{:016x}",
+        getrandom::u64().map_err(|e| anyhow::anyhow!("{e}"))?
+    );
+    let path = format!("/run/labencio-install/{token}");
+    let ids = remote(&p.server, "id -u; id -g")?;
+    let (uid, gid) = ids.split_once('\n').context("Missing SSH identity")?;
+    let uid = uid.parse::<u32>()?;
+    let gid = gid.parse::<u32>()?;
+    ensure!(uid > 0, "Expected non-root SSH identity");
+    let (limit, action) = if testing {
+        ("3min", "test")
+    } else {
+        ("3h", "install")
+    };
+    let script = quote(include_str!("install-server.sh"));
+    let cmd=format!("sudo systemd-run --expand-environment=no --collect --unit=labencio-install --property=RuntimeMaxSec={limit} /bin/bash -c {script} install {device} {} {ip} {client} {mac} {tree} {original} {token} {uid} {gid} {action}",p.vlan);
+    check_interrupt()?;
+    checked(ssh().args(["-tt", &p.server, &cmd]))?;
+    let mut connected = false;
+    let mut recorded = false;
+    let mut armed = false;
+    let result = (|| -> Result<()> {
+        for i in 0..12 {
+            check_interrupt()?;
+            if remote(&p.server, &format!("test -f {path}/ready")).is_ok() {
+                break;
+            }
+            ensure!(
+                i < 11,
+                "Isolated server failed startup. Check journalctl -u labencio-install"
+            );
+            sleep(Duration::from_secs(1));
+        }
+        let mut tunnel = ssh();
+        tunnel
+            .arg("-S")
+            .arg(&ctl)
+            .args(["-M", "-fNT", "-oExitOnForwardFailure=yes"]);
+        for (local, dest) in [(22022, 22), (16992, 16992), (16994, 16994)] {
+            if !testing || dest == 22 {
+                tunnel
+                    .arg("-L")
+                    .arg(format!("127.0.0.1:{local}:{path}/{dest}"));
+            }
+        }
+        checked(tunnel.arg(&p.server))?;
+        connected = true;
+        ensure!(
+            s.ports(&sw, Some(&device))? == ports,
+            "Switch path moved after confirmation"
+        );
+        check_interrupt()?;
+        remote(
+            name,
+            &format!("sudo -n ip addr add {client}/24 dev {iface} valid_lft 180 preferred_lft 180"),
+        )?;
+        Record::new(p, name, &mac, ports).save(&record)?;
+        recorded = true;
+        check_interrupt()?;
+        plan.transition(&sw, false)?;
+        sleep(Duration::from_secs(2));
+        ensure!(
+            output(&mut s.isolated(&format!("cat /sys/class/net/{iface}/address")))?
+                .eq_ignore_ascii_case(&mac),
+            "Wrong machine in isolated network"
+        );
+        check_interrupt()?;
+        ensure!(sw.read()? == *plan.isolated(), "Isolation changed");
+        if testing {
+            println!("Confirmed target SSH host key and NIC over isolated VLAN.");
+            return Ok(());
+        }
+        let entry = output(&mut s.isolated("LC_ALL=C efibootmgr"))?;
+        let boot = &pxe::select(&entry)?[4..8];
+        remote(&p.server, &format!("test -f {path}/ready"))?;
+        ensure!(sw.read()? == *plan.isolated(), "Isolation changed");
+        let reboot=format!("set -e; export LC_ALL=C; test \"$(efibootmgr)\" = {}; sudo -n efibootmgr -n {boot} >/dev/null; efibootmgr | grep -ix \"BootNext: {boot}\"; sudo -n systemctl reboot --no-block",quote(&entry));
+        check_interrupt()?;
+        // Losing SSH during reboot is expected. Never reconnect possible PXE traffic to the LAN.
+        armed = true;
+        if checked(&mut s.isolated(&reboot)).is_err() {
+            eprintln!("Boot status uncertain. Check console and clear any pending BootNext before restoring LAN.");
+        }
+        viewer(tmp.path(), name)?;
+        armed = false;
+        Ok(())
+    })();
+    if connected {
+        let _ = ssh()
+            .arg("-S")
+            .arg(&ctl)
+            .args(["-O", "exit", &p.server])
+            .status();
+    }
+    if armed {
+        bail!("Boot may still be in progress. Leaving VLAN isolated. After checking local boot, use labencio install --restore {name}. {}",result.unwrap_err());
+    }
+    let restore = (|| -> Result<()> {
+        if recorded {
+            println!("Restoring LAN. If interrupted, use labencio install --restore {name}");
+            if sw.started.elapsed().as_secs() > 480 {
+                plan.transition(&Switch::login(p)?, true)?
+            } else {
+                plan.transition(&sw, true)?
+            }
+            println!("Original VLAN and PVID verified");
+        }
+        Ok(())
+    })();
+    let stopped=remote(&p.server,&format!("if test -d {path}; then touch {path}/stop; for n in 1 2 3 4 5; do test -d {path} || exit 0; sleep 1; done; exit 1; fi"));
+    restore.with_context(|| {
+        format!("Automatic restore failed. Run labencio install --restore {name}")
+    })?;
+    stopped.context("Check labencio-install.service on server")?;
+    if recorded {
+        fs::remove_file(&record)?;
+        if testing {
+            remote(name,&format!("sudo -n ip addr del {client}/24 dev {iface} && test \"$(cat /sys/class/net/{iface}/address)\" = {mac}"))?;
+            println!("Normal SSH verified and temporary address removed.");
+        }
+    }
+    result
+}
+fn viewer(dir: &Path, target: &str) -> Result<()> {
+    let config = dir.join("console.toml");
+    fs::write(&config,format!("[hosts.\"{target}\"]\nconsole=\"local\"\n[providers.local]\ntype=\"amt\"\naddress=\"127.0.0.1\"\nallow_plaintext=true\n"))?;
+    loop {
+        println!("Close the viewer when the installation has finished. Session limit 3 hours.");
+        for i in 0..16 {
+            if INTERRUPTED.swap(false, Ordering::SeqCst) {
+                break;
+            }
+            let status = output(Command::new("curl").args([
+                "-q",
+                "--noproxy",
+                "*",
+                "-s",
+                "-m",
+                "4",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                "http://127.0.0.1:16992/",
+            ]));
+            if matches!(status.as_deref(), Ok("200" | "301" | "302" | "303" | "401")) {
+                Command::new(env::current_exe()?)
+                    .args(["kvm", target])
+                    .env("LABENCIO_CONFIG", &config)
+                    .status()?;
+                INTERRUPTED.store(false, Ordering::SeqCst);
+                break;
+            }
+            if i < 15 {
+                sleep(Duration::from_secs(3));
+            }
+        }
+        print!("Enter to reconnect or type 'finish' to restore LAN: ");
+        io::stdout().flush()?;
+        let mut line = String::new();
+        ensure!(io::stdin().read_line(&mut line)? > 0, "Terminal closed");
+        if line.trim() == "finish" {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn noisy_counters() {
+        let before = [(6, 10, 10); 8];
+        let mut after = before;
+        after[0] = (6, 80, 400);
+        after[3] = (6, 391, 79);
+        assert_eq!(infer(before, after, 524288).unwrap(), (4, 1));
+        for bad in [
+            (6, 390, 10),
+            (6, 10, 399),
+            (0, 10, 10),
+            (6, 0, 0),
+            (6, 1100, 10),
+        ] {
+            after[5] = bad;
+            assert!(infer(before, after, 524288).is_err());
+        }
+        assert!(infer(before, before, 524288).is_err());
+    }
+    #[test]
+    fn legacy_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("record");
+        fs::write(&path,r#"{"switch":"10.52.0.20","server":"nas","vlan":100,"target":"node","mac":"02:00:00:00:00:10","port":6,"server_port":8,"uplink_port":1}"#).unwrap();
+        let p = toml::from_str::<network::Network>(include_str!("../networks.example.toml"))
+            .unwrap()
+            .pxe
+            .unwrap();
+        let mac = "02:00:00:00:00:10";
+        let ports = Record::load(&path, &p, "node", mac).unwrap();
+        assert_eq!(ports.port, 6);
+        assert!(Record::load(&path, &p, "other", mac).is_err());
+        let r = Record::new(&p, "node", mac, ports);
+        assert!(r.save(&path).is_err());
+        fs::remove_file(&path).unwrap();
+        r.save(&path).unwrap();
+        assert_eq!(Record::load(&path, &p, "node", mac).unwrap(), ports);
+    }
+    #[test]
+    fn isolated_subnet() {
+        for bad in [
+            "10.1.1.0/24",
+            "8.8.8.0/24",
+            "192.168.10.1/24",
+            "192.168.10.0/16",
+        ] {
+            assert!(subnet(bad, "10.0.0.0/8").is_err());
+        }
+        assert!(subnet("192.168.10.0/24", "10.0.0.0/8").is_ok());
+    }
 }

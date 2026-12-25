@@ -17,4 +17,4 @@ switch = "10.52.0.20"
 vlan = 100
 subnet = "192.168.100.0/24"
 # username = "admin"
-# switch_keyring = true  # Linux with PyGObject and libsecret
+# switch_keyring = true  # Linux with Secret Service

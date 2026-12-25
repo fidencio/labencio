@@ -1,185 +1,157 @@
-"""Simulate SG108E membership and readback after partial writes."""
-import runpy
-import tempfile
+"""Exercise the actual Rust CLI with isolated SSH and switch simulators."""
+import json
 import os
-from unittest.mock import patch, Mock
-import tomllib
-import time
-import subprocess as sp
 from pathlib import Path
+import pexpect
+import socket
+import subprocess as sp
+import tempfile
+import time
 from unittest import TestCase, main
 
-m = runpy.run_path("src/install.py")
-Plan, Switch = m["Plan"], m["Switch"]
-plan = Plan(4, 8, 1, 100)
-
-
-def example():
-    net = tomllib.loads(Path("networks.example.toml").read_text())
-    return dict(net["pxe"], lan=net["subnet"], original_ip="10.52.0.11",
-                server_mac="02:00:00:00:00:01", username="admin")
-
-
-class Fake:
-    def __init__(self):
-        self.rows = {1: ('Default', 0, 255)}
-        self.pvids = [1]*8
-
-    def read(self):
-        return self.rows, self.pvids
-
-    def write(self, change):
-        key, value = change
-        if key == 'pvid':
-            mask, vid = value
-            self.pvids[mask.bit_length()-1] = vid
-        elif value:
-            self.rows[key] = value
+# These executables never contact a host or run the supplied command.
+FAKE = r'''#!/usr/bin/python3
+import sys,json,os
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+args=sys.argv
+cmd=args[-1]
+file=Path(os.environ['HOME'])/'state'
+s=json.loads(file.read_text())
+if args[0].endswith('ssh'):
+    if cmd.startswith('grep -ilx'): print('eth0')
+    elif cmd=='LC_ALL=C efibootmgr': print('Boot001C* PCI LAN')
+    elif cmd=='id -u; id -g': print('1000\n1000')
+    elif cmd.startswith('set -e; set -- $SSH_CONNECTION'):
+        size=int(cmd.split()[-2])
+        port=3 if args[-2]=='node' else 7
+        if s['move'] and s['started'] and port==7: port=6
+        s['pkts'][port*4+2]+=size//1400
+        s['pkts'][0]+=size//1400
+        sys.stdout.buffer.write(bytes(size))
+    elif cmd.startswith('sudo systemd-run'):
+        assert 'python' not in cmd and 'systemd-socket-activate' in cmd
+        s['started']=True
+    elif cmd.startswith('cat /sys'):
+        assert s['step']==3
+        print('wrong' if s['wrong'] else '02:00:00:00:00:10')
+    elif 'systemctl reboot' in cmd:
+        assert s['step']==3 and 'efibootmgr -n 001C' in cmd
+        s['reboot']=True
+    elif '/stop' in cmd: s['stopped']=True
+else:
+    url=urlparse(cmd)
+    if url.hostname=='127.0.0.1':
+        print('401')
+    elif url.path=='/logon.cgi':
+        assert 'password=test' in sys.stdin.read()
+        Path(args[args.index('--cookie-jar')+1]).write_text('test\tFALSE\t/\tFALSE\t0\tid\t123\n')
+    elif 'Statistics' in cmd:
+        print('var max_port_num = 8; var all_info = {link_status:[6,6,6,6,6,6,6,6],pkts:'+str(s['pkts'])+'};')
+    elif url.path.endswith('.htm'):
+        i=s['step']
+        d=dict(state=1,portNum=8,lagIds=[0]*8,vids=[1,100] if i else [1],count=2 if i else 1)
+        default=247 if i==3 else 255
+        if 'Pvid' in cmd:
+            d.update(mbrs=[default,136] if i else [255],pvids=[1,1,1,100 if i>=2 else 1,1,1,1,1])
+            print('var pvid_ds = '+json.dumps(d))
         else:
-            del self.rows[key]
-        for i, vid in enumerate(self.pvids):
-            assert self.rows[vid][2] & (1 << i)
-        assert not self.rows.get(100, ('',0,0))[1] & 1
+            d.update(names=['Default','PXE'] if i else ['Default'],tagMbrs=[0,128] if i else [0],untagMbrs=[default,8] if i else [255])
+            print('var qvlan_ds = '+json.dumps(d))
+    else:
+        q=parse_qs(url.query)
+        if 'pvid' in q:
+            assert q['pbm']==['8']
+            step=2 if q['pvid']==['100'] else 1
+        elif 'selVlans' in q:
+            assert q['selVlans']==['100']
+            step=0
+        elif q['vid']==['100']:
+            assert q['selType_1']==['2'] and q['selType_8']==['1'] and q['selType_4']==['0']
+            step=1
+        else:
+            assert q['vid']==['1'] and q['selType_1']==['0']
+            step=3 if q['selType_4']==['2'] else 2
+        assert abs(s['step']-step)==1
+        s['step']=step
+file.write_text(json.dumps(s))
+'''
 
+class Install(TestCase):
+    def simulate(self,mode,wrong=False,move=False,interrupt=False):
+        with tempfile.TemporaryDirectory() as d:
+            base=Path(d)
+            for name in ['config','networks','inventory']:
+                (base/(name+'.toml')).write_bytes(Path(name+'.example.toml').read_bytes())
+            with (base/'inventory.toml').open('a') as f:
+                f.write('\n[hosts.nas]\nip="10.52.0.11"\nuser="tester"\nethernet_mac="02:00:00:00:00:11"\n')
+            for name in ['ssh','curl']:
+                (base/name).write_text(FAKE)
+                (base/name).chmod(0o700)
+            state=base/'state'
+            state.write_text(json.dumps(dict(pkts=[0]*32,step=0,wrong=wrong,move=move,started=False,reboot=False)))
+            env=dict(os.environ,PATH=d,HOME=d,XDG_STATE_HOME=d,LABENCIO_CONFIG=str(base/'config.toml'))
+            def start(op):
+                proc=pexpect.spawn('./target/release/labencio',['install']+([] if op=='install' else ['--'+op])+['node'],env=env,encoding='utf8',timeout=18)
+                proc.expect('switch password')
+                proc.sendline('test')
+                proc.expect('to continue:')
+                proc.sendline(op+' node')
+                return proc
+            proc=start(mode)
+            if mode=='install':
+                proc.expect('AMT password')
+                proc.sendline('fake')
+                proc.expect('to restore LAN:')
+                if interrupt: proc.sendeof()
+                else: proc.sendline('finish')
+            proc.expect(pexpect.EOF)
+            proc.close()
+            self.assertEqual(proc.exitstatus!=0,wrong or move or interrupt,proc.before)
+            record=base/'labencio/install-10.52.0.20.json'
+            if interrupt:
+                self.assertTrue(record.exists())
+                self.assertEqual(json.loads(state.read_text())['step'],3)
+                proc=start('restore')
+                proc.expect(pexpect.EOF)
+                proc.close()
+                self.assertEqual(proc.exitstatus,0,proc.before)
+            s=json.loads(state.read_text())
+            self.assertEqual(s['step'],0)
+            self.assertEqual(s['reboot'],mode=='install')
+            self.assertFalse(record.exists())
+            if not interrupt: self.assertTrue(s['stopped'])
+    def test_isolation(self): self.simulate('test')
+    def test_identity(self): self.simulate('test',wrong=True)
+    def test_moved(self): self.simulate('test',move=True)
+    def test_finish(self): self.simulate('install')
+    def test_restore(self): self.simulate('install',interrupt=True)
 
-class Tests(TestCase):
-    def setUp(self):
-        self.state = tempfile.TemporaryDirectory()
-        self.addCleanup(self.state.cleanup)
-        env = patch.dict(os.environ, XDG_STATE_HOME=self.state.name)
-        env.start()
-        self.addCleanup(env.stop)
-
-    def test_partial(self):
-        for stop in range(4):
-            s = Fake()
-            for change in plan.forward[:stop]:
-                s.write(change)
-            plan.move(s, True)
-            self.assertEqual(s.read(), plan.states[0])
-
-    def test_session(self):
-        s = Fake()
-        plan.move(s)
-        self.assertEqual(s.rows, {1: ('Default',0,247),100: ('PXE',128,8)})
-        self.assertEqual(s.pvids, [1,1,1,100,1,1,1,1])
-        plan.move(s, True)
-
-    def test_refuse(self):
-        for ports in [(1,8,1),(4,4,1),(4,8,8),(9,8,1)]:
-            with self.assertRaises(RuntimeError):
-                Plan(*ports,100)
-        s = Fake()
-        s.rows[88] = ('other',1,0)
-        for restore in [True,False]:
-            with self.assertRaises(ValueError):
-                plan.move(s,restore)
-        self.assertIn(88,s.rows)
-
-    def test_failed_write(self):
-        s = Fake()
-        s.write = lambda x: None
-        with self.assertRaises(RuntimeError):
-            plan.move(s)
-
-    def test_forms(self):
-        s = Switch.__new__(Switch)
-        calls = []
-        s.get = calls.append
-        for change in plan.forward + plan.reverse[::-1]:
-            s.write(change)
-        self.assertIn('selType_4=0', calls[0])
-        self.assertIn('selType_8=1', calls[0])
-        self.assertIn('selType_1=2', calls[0])
-        self.assertEqual(calls[1], 'vlanPvidSet.cgi?pbm=8&pvid=100')
-        self.assertIn('selType_4=2', calls[2])
-        self.assertEqual(calls[-1], 'qvlanSet.cgi?selVlans=100&qvlan_del=Delete')
-
-    def test_parser(self):
-        base = 'state:1,portNum:8,vids:[1],count:1,lagIds:[0,0,0,0,0,0,0,0],'
-        q = "var qvlan_ds = {"+base+"names:['Default'],tagMbrs:[0],untagMbrs:[0xFF]};"
-        p = 'var pvid_ds = {'+base+'mbrs:[0xFF],pvids:[1,1,1,1,1,1,1,1]};'
-        s = Switch.__new__(Switch)
-        s.get = lambda url: p if 'Pvid' in url else q
-        self.assertEqual(s.read(), plan.states[0])
-        q = q.replace('state:1', 'state:0')
-        with self.assertRaises(RuntimeError):
-            s.read()
-
-    def test_mock_install(self):
-        simulate = m["install"]
-        cfg = example()
-        mac = '02:00:00:00:00:02'
-        for mode, mismatch, interrupt in [('install',False,False), ('install',False,True), ('install',True,False), ('--test',False,False), ('--test',True,False)]:
-            sw = Fake()
-            sw.started = time.monotonic()
-            actions = []
-            def execute(cmd, **kwargs):
-                last = cmd[-1]
-                val = ''
-                if last == 'id -u; id -g':
-                    val = '1000\n1000'
-                elif last.startswith('grep -ilx'):
-                    val = 'eth0'
-                elif last.startswith('cat /sys'):
-                    self.assertEqual(sw.read(),plan.states[-1])
-                    val = 'invalid' if mismatch else mac
-                elif last == 'LC_ALL=C efibootmgr':
-                    val = 'Boot001C* PCI LAN'
-                elif last == 'install-select':
-                    val = '001C'
-                elif 'systemctl reboot' in last:
-                    self.assertEqual(sw.read(),plan.states[-1])
-                    self.assertIn('efibootmgr -n 001C', last)
-                    actions.append('reboot')
-                elif 'kvm' in cmd:
-                    actions.append('kvm')
-                    if interrupt:
-                        raise KeyboardInterrupt
-                elif 'touch /run/' in last:
-                    actions.append('stop')
-                return sp.CompletedProcess(cmd,0,stdout=val)
-            with patch.dict(simulate.__globals__,Switch=lambda _:sw, verify_ports=Mock(return_value=(4,8,1)), wait_for_amt=lambda:True), patch.object(sp,'run',execute), patch.object(time,'sleep'), patch('builtins.input',side_effect=[mode.lstrip('-')+' node','finish']):
-                args = ('labencio','server',cfg,'node',mac,'node.local','test',mode)
-                if mismatch:
-                    with self.assertRaisesRegex(RuntimeError,'Wrong machine'):
-                        simulate(*args)
-                    self.assertEqual(actions,['stop'])
-                else:
-                    simulate(*args)
-                    self.assertEqual(actions,['stop'] if mode=='--test' else ['reboot','kvm','stop'])
-                self.assertEqual(sw.read(),plan.states[0])
-
-    def test_keyring(self):
-        cfg = {'switch':'192.168.10.20','username':'admin','switch_keyring':True}
-        vault = Mock()
-        vault.lookup.side_effect = [None, 'example', None, None]
-        def login(sw, path, form):
-            sw.jar = ['session']
-            return 'ok'
-        with patch.dict(Switch.__init__.__globals__, SwitchKeyring=lambda *a:vault), \
-                patch('getpass.getpass',return_value='example') as prompt, \
-                patch.object(Switch,'get',login), patch.object(Switch,'read') as read:
-            Switch(cfg)
-            Switch(cfg)
-            prompt.assert_called_once()
-            vault.store.assert_called_once_with('example')
-            read.side_effect = RuntimeError('No valid switch data')
-            with self.assertRaises(RuntimeError):
-                Switch(cfg)
-            with patch.object(Switch,'get',return_value='errType=1'):
-                with self.assertRaises(RuntimeError):
-                    Switch(cfg)
-            vault.store.assert_called_once()
-
-    def test_amt_startup(self):
-        with patch('http.client.HTTPConnection') as connect, patch.object(time,'sleep'):
-            conn = connect.return_value
-            conn.getresponse.side_effect = [ConnectionResetError(),Mock(status=303)]
-            self.assertTrue(m['wait_for_amt'](2))
-            self.assertEqual(conn.close.call_count,2)
-            conn.getresponse.side_effect = TimeoutError()
-            self.assertFalse(m['wait_for_amt'](1))
+    def test_relay(self):
+        with tempfile.TemporaryDirectory() as d, socket.socket() as server:
+            server.bind(('127.0.0.1',0))
+            server.listen()
+            server.settimeout(4)
+            path=d+'/test'
+            proxy=sp.Popen(['systemd-socket-activate','--listen='+path,
+                '/usr/lib/systemd/systemd-socket-proxyd','127.0.0.1:'+str(server.getsockname()[1])])
+            try:
+                for _ in range(100):
+                    if Path(path).exists(): break
+                    time.sleep(.02)
+                for _ in range(2):
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.settimeout(4)
+                        client.connect(path)
+                        client.sendall(b'hello')
+                        with server.accept()[0] as peer:
+                            peer.settimeout(4)
+                            self.assertEqual(peer.recv(5),b'hello')
+                            peer.sendall(b'world')
+                            self.assertEqual(client.recv(5),b'world')
+            finally:
+                proxy.terminate()
+                proxy.wait(timeout=5)
 
     def test_live_sleep_masks(self):
         import tempfile
@@ -197,82 +169,4 @@ class Tests(TestCase):
                 self.assertIn('systemd.mask='+unit+'.target',before)
             self.assertEqual(after,'\n    initrd /initrd\n')
 
-    def test_counter_layout(self):
-        page = "var max_port_num = 8; var all_info = {link_status:[6,6,6,6,0,6,6,6,0,0],pkts:[" + ','.join(map(str, range(34))) + "]};"
-        self.assertEqual(m['counters'](page)[7],(6,30,28))
-        with self.assertRaises(RuntimeError):
-            m['counters'](page.replace('8;', '16;'))
-
-    def test_inference(self):
-        before = [(6,10,10)]*8
-        after = before.copy()
-        after[0], after[3] = (6,80,400),(6,391,79)
-        self.assertEqual(m['infer_pair'](before,after,524288),(4,1))
-        for bad in [(6,390,10),(6,10,399),(0,10,10),(6,0,0),(6,1100,10)]:
-            after[5] = bad
-            with self.assertRaises(RuntimeError):
-                m['infer_pair'](before,after,524288)
-        with self.assertRaises(RuntimeError):
-            m['infer_pair'](before,before,524288)
-
-    def test_verify_ports(self):
-        import os
-        cfg = example()
-        verify = m['verify_ports']
-        for target,server in [((4,1),(8,1)),((3,1),(8,1)),((4,1),(7,1)),((4,2),(8,2)),((4,1),(8,3)),((8,1),(8,1))]:
-            with patch.dict(verify.__globals__,discover=Mock(side_effect=[target,server])):
-                if target[1] == server[1] and target[0] != server[0]:
-                    self.assertEqual(verify(None,[],cfg,'node','test'),(target[0],server[0],target[1]))
-                else:
-                    with self.assertRaises(RuntimeError):
-                        verify(None,[],cfg,'node','test')
-
-    def test_stale_before_write(self):
-        simulate = m['install']
-        cfg = example()
-        sw = Fake()
-        sw.write = Mock()
-        with patch.dict(simulate.__globals__,Switch=lambda _:sw,output=lambda *a:'eth0',
-                        run=Mock(),verify_ports=Mock(side_effect=RuntimeError('mismatch'))):
-            with self.assertRaisesRegex(RuntimeError,'mismatch'):
-                simulate('labencio','server',cfg,'node','test','node.local','test','install')
-            sw.write.assert_not_called()
-
-    def test_recover_unmapped(self):
-        cfg = example()
-        simulate = m['install']
-        sw = Fake()
-        record = m['Recovery'](cfg,'node','mac')
-        record.save((6,8,1))
-        with self.assertRaises(FileExistsError):
-            record.save((7,8,1))
-        with self.assertRaises(RuntimeError):
-            m['Recovery'](cfg,'other','mac').ports()
-        Plan(6,8,1,100).move(sw)
-        with patch.dict(simulate.__globals__,Switch=lambda _:sw,run=Mock(),confirm=Mock(),
-                        verify_ports=Mock(side_effect=AssertionError)):
-            simulate('labencio','server',cfg,'node','mac','node.local','test','--restore')
-        self.assertEqual(sw.read(),plan.states[0])
-        self.assertFalse(record.path.exists())
-
-    def test_moved_after_confirmation(self):
-        simulate = m['install']
-        cfg = example()
-        sw = Fake()
-        sw.write = Mock()
-        sw.started = time.monotonic()
-        with patch.dict(simulate.__globals__,Switch=lambda _:sw,run=Mock(),confirm=Mock(),
-                        output=Mock(side_effect=['eth0','','eth0','1000\n1000']),
-                        verify_ports=Mock(side_effect=[(4,8,1),(4,7,1)])), patch.object(sp,'run',return_value=Mock(returncode=0)):
-            with self.assertRaisesRegex(RuntimeError,'moved after confirmation'):
-                simulate('labencio','server',cfg,'node','mac','node.local','test','install')
-        sw.write.assert_not_called()
-
-    def test_helper(self):
-        sp.run(['bash','-n','src/install-server.sh'],check=True)
-        py = Path('src/install-server.sh').read_text().split("<<'PY' &\n")[1].split('\nPY\n')[0]
-        compile(py,'relay','exec')
-
-
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__": main()

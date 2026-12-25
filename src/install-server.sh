@@ -61,32 +61,17 @@ in_net busybox httpd -f -p "$server:8080" -h "$tree/http" &
 http=$!
 workers=("$dns" "$http")
 fi
-in_net setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups python3 - "$base/$token" "$client" <<'PY' &
-import os,select,socket,sys,threading
-def relay(conn, port):
-    with conn, socket.create_connection((sys.argv[2],port),8) as peer:
-        peer.settimeout(None)
-        while True:
-            for src in select.select([conn,peer],[],[])[0]:
-                buf=src.recv(65536)
-                if not buf: return
-                (peer if src is conn else conn).sendall(buf)
-socks={}
-for port in (22,16992,16994):
-    sock=socket.socket(socket.AF_UNIX)
-    sock.bind(os.path.join(sys.argv[1],str(port)))
-    sock.listen()
-    socks[sock]=port
-while True:
-    for s in select.select(list(socks),[],[])[0]:
-        threading.Thread(target=relay,args=(s.accept()[0],socks[s]),daemon=True).start()
-PY
-relay=$!
+for port in 22 16992 16994; do
+  in_net setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups \
+    systemd-socket-activate --listen="$base/$token/$port" \
+    /usr/lib/systemd/systemd-socket-proxyd "$client:$port" &
+  workers+=("$!")
+done
 sleep 2
-kill -0 "$relay" "${workers[@]}"
-test -S "$base/$token/22"
+kill -0 "${workers[@]}"
+for port in 22 16992 16994; do test -S "$base/$token/$port"; done
 if [[ "$mode" == install ]]; then
 ip netns exec "$ns" curl --noproxy '*' -fsS --max-time 6 "tftp://$server/grub/grub.cfg" | cmp - "$base/tftp/grub/grub.cfg"
 fi
 touch "$base/$token/ready"
-while test ! -f "$base/$token/stop"; do kill -0 "$relay" "${workers[@]}"; sleep 2; done
+while test ! -f "$base/$token/stop"; do kill -0 "${workers[@]}"; sleep 2; done

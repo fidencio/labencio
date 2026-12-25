@@ -13,7 +13,7 @@ has an ad hoc signature and is not notarized by Apple.
 
 From the download directory, set the archive name to match your platform.
 
-    archive=labencio-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+    archive=labencio-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
     grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &&
         tar -xzf "$archive" &&
         cd "${archive%.tar.gz}" &&
@@ -22,7 +22,7 @@ From the download directory, set the archive name to match your platform.
     ~/.local/bin/labencio --version
 
 Add ~/.local/bin to your PATH. See the configuration steps below.
-OpenSSH and curl are required for management operations.
+OpenSSH and curl are required for management operations. No Labencio command requires Python at runtime.
 
 ## Build from source and configure
 
@@ -119,11 +119,11 @@ Native JetKVM, PiKVM and Redfish/IPMI adapters are future work. The AMT handshak
 
     cargo test --locked
     cargo build --release --locked
-    for suite in inventory wake status sync onboard external pxe; do python3 tests/$suite.py; done
+    for suite in inventory wake status sync onboard external pxe install; do python3 tests/$suite.py; done
     python3 tests/management.py
     env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a sh -c 'LABENCIO_TEST_DISPLAY="$DISPLAY" python3 tests/console.py'
 
-The integration tests use loopback simulators. They need Python 3 and pexpect. The Linux GUI test additionally uses Xvfb, xdotool and Pillow under a disposable display. Do not point that test at an interactive desktop.
+The integration tests use loopback simulators. They need Python 3 and pexpect. The installer tests need Linux with systemd-socket-activate and systemd-socket-proxyd. The Linux GUI test additionally uses Xvfb, xdotool and Pillow under a disposable display. Do not point that test at an interactive desktop.
 
 ## One-time network boot
 
@@ -179,7 +179,11 @@ Steps can persist after a later failure. Resolve the reported issue and rerun.
     labencio sync-ssh --apply
 
 Each run generates workstation and fleet SSH settings from inventory.toml. Each Linux
-account needs Python 3 and OpenSSH. Labencio manages a marked section of
+account needs OpenSSH, sh, awk, flock, cmp, find and GNU coreutils.
+The workstation reads the remote SSH config over SSH into memory, merges
+the shortcuts in Rust and sends changes over the same connection. The remote
+helper holds a lock and verifies each entry with ssh -G before replacing the
+file. Labencio manages a marked section of
 ~/.ssh/config with direct LAN addresses, login names and host-key aliases.
 Conflicting entries are refused. Existing nonempty files are backed up.
 Authentication and host trust remain local to each machine. Retry --apply
@@ -197,12 +201,12 @@ Use a dedicated switch with 802.1Q enabled, only VLAN 1, all eight ports
 untagged with PVID 1, and no link aggregation. Leave the uplink untouched.
 Run one installation at a time and avoid concurrent switch administration.
 
-The workstation requires Python 3.11+ and OpenSSH. The target needs Intel AMT
+The workstation requires curl and OpenSSH. The target needs Intel AMT
 with DHCP, an active amd64 UEFI network entry, SSH host trust, a matching
 inventory MAC and noninteractive sudo for ip, efibootmgr and systemctl.
 The Linux server needs interactive sudo, systemd-run with --expand-environment,
-iproute2, util-linux, dnsmasq, BusyBox httpd, curl with TFTP, grub-script-check
-and Python 3. Its local tree must contain tftp/bootx64.efi, grubx64.efi,
+iproute2, util-linux, dnsmasq, BusyBox httpd, curl with TFTP, grub-script-check,
+systemd-socket-activate and /usr/lib/systemd/systemd-socket-proxyd. Its local tree must contain tftp/bootx64.efi, grubx64.efi,
 both grub.cfg and grub/grub.cfg under tftp, and http/ containing the Ubuntu
 kernels, initrds and ISOs referenced by the interactive menu. The server
 rewrites the server inventory IP on port 8080 in a temporary copy. The live Ubuntu menu masks systemd sleep, suspend and
@@ -214,7 +218,7 @@ hibernation targets for the installer session only. No WAN is provided.
     labencio install --test node
     labencio install node
 
-On Linux with PyGObject and libsecret, set `switch_keyring = true` in
+On Linux with a Secret Service provider such as GNOME Keyring, set `switch_keyring = true` in
 `[pxe]` in networks.toml to remember the switch login. The first successful
 switch check saves the password after validating both VLAN pages. The unlocked
 desktop keyring supplies it on later runs, including restore. To replace it,
