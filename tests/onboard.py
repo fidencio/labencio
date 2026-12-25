@@ -22,7 +22,7 @@ case "$*" in
  *"lab true") test "$FAIL" != yes;;
  *"router /ip firewall filter"*) : > "$HOME/provision"; echo "14 chain=forward action=accept protocol=tcp src-address=10.53.0.1 dst-address-list=lab-access in-interface=wg-lab out-interface=lan dst-port=22";;
  *"jump sudo "*" check") echo present;;
- *"lab python3 -c"*) echo OK updated;;
+ *"lab sh -ec"*) echo CONFIG 0; /bin/cat >/dev/null; echo OK;;
  *) exit 99;;
 esac
 """)

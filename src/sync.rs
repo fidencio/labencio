@@ -96,12 +96,9 @@ pub(super) fn run(args: &[String], cfg: &Config) -> Result<()> {
     if local_only {
         return Ok(());
     }
-    let script = include_str!("sync.py").replace('\'', "'\\''");
-    let op = if apply { "apply" } else { "check" };
-    let cmd = format!("python3 -c '{script}' {op} '{body}'");
     let mut failed = Vec::new();
     for host in &names {
-        match external::ssh(host, &cmd) {
+        match remote(host, &body, &names, apply) {
             Ok(msg) if msg.starts_with("OK ") => println!("{host}: {msg}"),
             result => {
                 eprintln!("{host}: {}", result.unwrap_or_else(|e| e.to_string()));
@@ -115,4 +112,122 @@ pub(super) fn run(args: &[String], cfg: &Config) -> Result<()> {
         failed.join(", ")
     );
     Ok(())
+}
+
+const LAN_START: &str = "# BEGIN Labencio LAN shortcuts";
+const LAN_END: &str = "# END Labencio LAN shortcuts";
+
+fn merge(old: &str, block: &str, names: &BTreeSet<String>) -> Result<String> {
+    ensure!(
+        old.matches(LAN_START).count() == old.matches(LAN_END).count()
+            && old.matches(LAN_START).count() <= 1,
+        "Ambiguous managed section"
+    );
+    let (left, right) = if let Some((before, tail)) = old.split_once(LAN_START) {
+        let (_, after) = tail
+            .split_once(LAN_END)
+            .context("Malformed managed section")?;
+        ensure!(
+            (before.is_empty() || before.ends_with('\n'))
+                && tail.starts_with('\n')
+                && (after.is_empty() || after.starts_with('\n')),
+            "Malformed managed markers"
+        );
+        (before, after)
+    } else {
+        (old, "\n")
+    };
+    for line in left.lines().chain(right.lines()) {
+        let text = line
+            .split('#')
+            .next()
+            .unwrap()
+            .replace('=', " ")
+            .replace('"', "")
+            .to_ascii_lowercase();
+        let mut words = text.split_whitespace();
+        if words.next() == Some("host") {
+            ensure!(
+                !words.any(|word| names.contains(word)),
+                "An unmanaged Host entry conflicts with inventory"
+            );
+        }
+    }
+    let sep = if left.is_empty() || left.ends_with('\n') {
+        ""
+    } else {
+        "\n"
+    };
+    Ok(format!("{left}{sep}{LAN_START}\n{block}{LAN_END}{right}"))
+}
+
+fn remote(host: &str, block: &str, names: &BTreeSet<String>, apply: bool) -> Result<String> {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::Stdio;
+    // Keep the lock for the entire exchange. Keep the original file in memory and send updates only on stdin.
+    let script = include_str!("sync.sh").replace('\'', "'\\''");
+    let mode = if apply { "apply" } else { "check" };
+    let cmd = format!("sh -ec '{script}' labencio-sync {mode} '{block}'");
+    let mut child = Command::new("ssh")
+        .args([
+            "-T",
+            "-S",
+            "none",
+            "-oBatchMode=yes",
+            "-oStrictHostKeyChecking=yes",
+            "-oConnectTimeout=6",
+            "-oServerAliveInterval=8",
+            "-oServerAliveCountMax=2",
+            host,
+            &cmd,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let result = (|| -> Result<String> {
+        let mut header = String::new();
+        reader.read_line(&mut header)?;
+        let size = header
+            .trim()
+            .strip_prefix("CONFIG ")
+            .context("SSH config unavailable or unsafe")?
+            .parse::<usize>()?;
+        ensure!(size <= 8 * 1024 * 1024, "Unexpected SSH config size");
+        let mut buf = Zeroizing::new(vec![0; size]);
+        reader.read_exact(&mut buf)?;
+        let old = std::str::from_utf8(&buf)?;
+        let new = Zeroizing::new(merge(old, block, names)?);
+        let op = if old == new.as_str() {
+            "unchanged"
+        } else if apply {
+            "update"
+        } else {
+            "preview"
+        };
+        writeln!(input, "{op} {}", new.len())?;
+        if op == "update" {
+            input.write_all(new.as_bytes())?;
+        }
+        drop(input);
+        let mut reply = String::new();
+        reader.read_to_string(&mut reply)?;
+        ensure!(reply.trim() == "OK", "SSH shortcut verification failed");
+        Ok(format!(
+            "OK {} {} shortcuts",
+            match op {
+                "preview" => "would update",
+                "update" => "updated",
+                _ => "unchanged",
+            },
+            names.len()
+        ))
+    })();
+    drop(reader);
+    let status = child.wait()?;
+    ensure!(status.code() != Some(255), "SSH connection failed");
+    let message = result?;
+    ensure!(status.success(), "Remote SSH synchronization failed");
+    Ok(message)
 }
