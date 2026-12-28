@@ -215,12 +215,14 @@ List any alternate SSH names or IP addresses you use. Reserved ports cannot
 be used for the installation target or server.
 Run one installation at a time and avoid concurrent switch administration.
 
-The workstation requires curl and OpenSSH. The target needs Intel AMT
-with DHCP, an active amd64 UEFI network entry, SSH host trust, a matching
-inventory MAC and sudo for ip, efibootmgr and systemctl.
+The workstation requires curl and OpenSSH. The target needs an active amd64 or arm64 UEFI IPv4 network entry, SSH host
+trust, a matching inventory MAC and sudo for ip, efibootmgr and systemctl.
+Labencio matches MAC-qualified UEFI entries to the wired interface and stops
+on ambiguity. Configure an AMT console with DHCP or use a local monitor and
+keyboard. Interactive sudo prompts may appear before and after isolation.
 The Linux server needs interactive sudo, systemd-run with --expand-environment,
 iproute2, util-linux, dnsmasq, BusyBox httpd, curl with TFTP, grub-script-check,
-systemd-socket-activate and /usr/lib/systemd/systemd-socket-proxyd. Its local tree must contain tftp/bootx64.efi, grubx64.efi,
+systemd-socket-activate and /usr/lib/systemd/systemd-socket-proxyd. Its local tree must contain the matching EFI pair under tftp (bootx64.efi and grubx64.efi for amd64, bootaa64.efi and grubaa64.efi for arm64),
 both grub.cfg and grub/grub.cfg under tftp, and http/ containing the Ubuntu
 kernels, initrds and ISOs referenced by the interactive menu. The server
 rewrites the server inventory IP on port 8080 in a temporary copy. The live Ubuntu menu masks systemd sleep, suspend and
@@ -267,7 +269,7 @@ and all boot changes. Keep the terminal open during the test.
 The live install command asks for confirmation, starts an isolated temporary
 server, stages a three-minute secondary client address, moves the target port
 and verifies SSH over the isolated link before setting BootNext and rebooting.
-Only the operator selects an installer or confirms disk changes. Close KVM or interrupt the viewer with Ctrl+C,
+Only the operator selects an installer or confirms disk changes. For a local console, keep the terminal open while using the target directly. For AMT, close KVM or interrupt the viewer with Ctrl+C,
 then press Enter to reconnect. Type finish only after the installer no longer
 needs its network and the one-time boot has been consumed. Renew the switch
 login if asked. The server has a three-hour limit. The switch retains changes

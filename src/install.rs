@@ -408,7 +408,21 @@ pub fn run(args: &[String]) -> Result<()> {
         "Invalid NAS path"
     );
     let device = interface(&p.server, &server_mac)?;
-    remote(&p.server,&format!("set -e; test -r {tree}/tftp/bootx64.efi; test -r {tree}/tftp/grub/grub.cfg; test -d {tree}/http; test ! -e /run/labencio-install; test -x /usr/lib/systemd/systemd-socket-proxyd; for t in dnsmasq busybox grub-script-check setpriv curl ip systemd-socket-activate; do command -v \"$t\"; done"))?;
+    let machine = remote(name, "uname -m")?;
+    let (loader, grub, arch) = match machine.as_str() {
+        "aarch64" => ("bootaa64.efi", "grubaa64.efi", "arm64"),
+        "x86_64" => ("bootx64.efi", "grubx64.efi", "amd64"),
+        other => bail!("Unsupported target architecture {other}"),
+    };
+    let amt = matches!(
+        host.console.as_ref().and_then(|id| cfg.providers.get(id)),
+        Some(Provider::Amt { .. })
+    );
+    println!(
+        "Target {arch}, {loader}, {} console",
+        if amt { "AMT" } else { "local" }
+    );
+    remote(&p.server,&format!("set -e; test -r {tree}/tftp/{loader}; test -r {tree}/tftp/{grub}; test -r {tree}/tftp/grub/grub.cfg; test -d {tree}/http; test ! -e /run/labencio-install; test -x /usr/lib/systemd/systemd-socket-proxyd; for t in dnsmasq busybox grub-script-check setpriv curl ip systemd-socket-activate; do command -v \"$t\"; done"))?;
     let iface = interface(name, &mac)?;
     let initial = remote(name, "LC_ALL=C efibootmgr")?;
     let candidate = pxe::select_for(&initial, Some(&mac))?;
@@ -454,7 +468,7 @@ pub fn run(args: &[String]) -> Result<()> {
         ("3h", "install")
     };
     let script = quote(include_str!("install-server.sh"));
-    let cmd=format!("sudo systemd-run --expand-environment=no --collect --unit=labencio-install --property=RuntimeMaxSec={limit} /bin/bash -c {script} install {device} {} {ip} {client} {mac} {tree} {original} {token} {uid} {gid} {action}",p.vlan);
+    let cmd=format!("sudo systemd-run --expand-environment=no --collect --unit=labencio-install --property=RuntimeMaxSec={limit} /bin/bash -c {script} install {device} {} {ip} {client} {mac} {tree} {original} {token} {uid} {gid} {action} {loader}",p.vlan);
     check_interrupt()?;
     checked(ssh().args(["-tt", &p.server, &cmd]))?;
     let mut connected = false;
@@ -478,7 +492,7 @@ pub fn run(args: &[String]) -> Result<()> {
             .arg(&ctl)
             .args(["-M", "-fNT", "-oExitOnForwardFailure=yes"]);
         for (local, dest) in [(22022, 22), (16992, 16992), (16994, 16994)] {
-            if !testing || dest == 22 {
+            if (!testing && amt) || dest == 22 {
                 tunnel
                     .arg("-L")
                     .arg(format!("127.0.0.1:{local}:{path}/{dest}"));
@@ -527,7 +541,22 @@ pub fn run(args: &[String]) -> Result<()> {
         if checked(&mut s.isolated(&reboot, true)).is_err() {
             eprintln!("Boot status uncertain. Check console and clear any pending BootNext before restoring LAN.");
         }
-        viewer(tmp.path(), name)?;
+        if amt {
+            viewer(tmp.path(), name)?;
+        } else {
+            println!("Use the local console. Keep this terminal open. Session limit 3 hours.");
+            loop {
+                print!(
+                    "After PXE has ended and local boot is safe, type 'finish' to restore LAN: "
+                );
+                io::stdout().flush()?;
+                let mut line = String::new();
+                ensure!(io::stdin().read_line(&mut line)? > 0, "Terminal closed");
+                if line.trim() == "finish" {
+                    break;
+                }
+            }
+        }
         armed = false;
         Ok(())
     })();

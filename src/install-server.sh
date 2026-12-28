@@ -4,13 +4,15 @@ set -euo pipefail
 device=$1 vid=$2 server=$3 client=$4 mac=$5 tree=$6 old=$7 token=$8
 SUDO_UID=$9 SUDO_GID=${10}
 mode=${11}
+loader=${12}
+case "$loader" in bootx64.efi|bootaa64.efi) ;; *) exit 2 ;; esac
 case "$mode" in test|install) ;; *) exit 2 ;; esac
 ns=labencio-install
 base=/run/$ns
 exec 8>/run/lock/labencio-install.lock
 flock -n 8 || exit 1
 test -d "/sys/class/net/$device"
-test -f "$tree/tftp/bootx64.efi"
+test -f "$tree/tftp/$loader"
 test -f "$tree/tftp/grub/grub.cfg"
 test -d "$tree/http"
 test ! -e "/run/netns/$ns"
@@ -55,7 +57,7 @@ rewrite_menu() {
 }
 rewrite_menu "$base/tftp/grub.cfg"
 rewrite_menu "$base/tftp/grub/grub.cfg"
-in_net dnsmasq --conf-file=/dev/null --keep-in-foreground --port=0 --interface=pxe0 --bind-interfaces  --dhcp-range="$server,static,255.255.255.0" --dhcp-host="$mac,$client,1h"  --dhcp-ignore='tag:!known' --dhcp-option=3 --dhcp-option=6 --dhcp-leasefile="$base/leases"  --dhcp-boot="bootx64.efi,,$server" --enable-tftp --tftp-root="$base/tftp" &
+in_net dnsmasq --conf-file=/dev/null --keep-in-foreground --port=0 --interface=pxe0 --bind-interfaces  --dhcp-range="$server,static,255.255.255.0" --dhcp-host="$mac,$client,1h"  --dhcp-ignore='tag:!known' --dhcp-option=3 --dhcp-option=6 --dhcp-leasefile="$base/leases"  --dhcp-boot="$loader,,$server" --enable-tftp --tftp-root="$base/tftp" &
 dns=$!
 in_net busybox httpd -f -p "$server:8080" -h "$tree/http" &
 http=$!
@@ -71,6 +73,7 @@ sleep 2
 kill -0 "${workers[@]}"
 for port in 22 16992 16994; do test -S "$base/$token/$port"; done
 if [[ "$mode" == install ]]; then
+ip netns exec "$ns" curl --noproxy '*' -fsS --max-time 10 "tftp://$server/$loader" | cmp - "$base/tftp/$loader"
 ip netns exec "$ns" curl --noproxy '*' -fsS --max-time 6 "tftp://$server/grub/grub.cfg" | cmp - "$base/tftp/grub/grub.cfg"
 fi
 touch "$base/$token/ready"

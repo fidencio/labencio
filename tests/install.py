@@ -20,7 +20,9 @@ file=Path(os.environ['HOME'])/'state'
 s=json.loads(file.read_text())
 if args[0].endswith('ssh'):
     if cmd.startswith('grep -ilx'): print('eth0')
-    elif cmd=='LC_ALL=C efibootmgr': print('Boot001C* PCI LAN')
+    elif cmd=='uname -m': print('aarch64' if s['arm'] else 'x86_64')
+    elif cmd=='LC_ALL=C efibootmgr':
+        print('Boot0004* UEFI PXEv4 (MAC:020000000010)\nBoot0008* UEFI PXEv4 (MAC:020000000012)' if s['arm'] else 'Boot001C* PCI LAN')
     elif cmd=='id -u; id -g': print('1000\n1000')
     elif cmd.startswith('set -e; set -- $SSH_CONNECTION'):
         size=int(cmd.split()[-2])
@@ -31,12 +33,13 @@ if args[0].endswith('ssh'):
         sys.stdout.buffer.write(bytes(size))
     elif cmd.startswith('sudo systemd-run'):
         assert 'python' not in cmd and 'systemd-socket-activate' in cmd
+        assert cmd.endswith('bootaa64.efi' if s['arm'] else 'bootx64.efi')
         s['started']=True
     elif cmd.startswith('cat /sys'):
         assert s['step']==3
         print('wrong' if s['wrong'] else '02:00:00:00:00:10')
     elif 'systemctl reboot' in cmd:
-        assert s['step']==3 and 'efibootmgr -n 001C' in cmd
+        assert s['step']==3 and ('efibootmgr -n 0004' if s['arm'] else 'efibootmgr -n 001C') in cmd and '-tt' in args
         s['reboot']=True
     elif '/stop' in cmd: s['stopped']=True
 else:
@@ -78,18 +81,21 @@ file.write_text(json.dumps(s))
 '''
 
 class Install(TestCase):
-    def simulate(self,mode,wrong=False,move=False,interrupt=False):
+    def simulate(self,mode,wrong=False,move=False,interrupt=False,arm=False):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
             for name in ['config','networks','inventory']:
                 (base/(name+'.toml')).write_bytes(Path(name+'.example.toml').read_bytes())
             with (base/'inventory.toml').open('a') as f:
                 f.write('\n[hosts.nas]\nip="10.52.0.11"\nuser="tester"\nethernet_mac="02:00:00:00:00:11"\n')
+            if not arm:
+                inv=base/'inventory.toml'
+                inv.write_text(inv.read_text().replace('# console =', 'console =').replace('# [providers.node-amt]', '[providers.node-amt]').replace('# type = "amt"', 'type = "amt"').replace('# address = "ssh:node"', 'address = "ssh:node"').replace('# allow_plaintext = true','allow_plaintext = true'))
             for name in ['ssh','curl']:
                 (base/name).write_text(FAKE)
                 (base/name).chmod(0o700)
             state=base/'state'
-            state.write_text(json.dumps(dict(pkts=[0]*32,step=0,wrong=wrong,move=move,started=False,reboot=False)))
+            state.write_text(json.dumps(dict(arm=arm,pkts=[0]*32,step=0,wrong=wrong,move=move,started=False,reboot=False)))
             env=dict(os.environ,PATH=d,HOME=d,XDG_STATE_HOME=d,LABENCIO_CONFIG=str(base/'config.toml'))
             def start(op):
                 proc=pexpect.spawn('./target/release/labencio',['install']+([] if op=='install' else ['--'+op])+['node'],env=env,encoding='utf8',timeout=18)
@@ -100,8 +106,11 @@ class Install(TestCase):
                 return proc
             proc=start(mode)
             if mode=='install':
-                proc.expect('AMT password')
-                proc.sendline('fake')
+                if not arm:
+                    proc.expect('AMT password')
+                    proc.sendline('fake')
+                else:
+                    proc.expect('local console')
                 proc.expect('to restore LAN:')
                 if interrupt: proc.sendeof()
                 else: proc.sendline('finish')
@@ -141,6 +150,7 @@ class Install(TestCase):
             refused('excluded from PXE', 'install', '--test', 'node')
             refused('excluded from PXE', 'pxe', 'node')
 
+    def test_arm_local(self): self.simulate('install',arm=True)
     def test_isolation(self): self.simulate('test')
     def test_identity(self): self.simulate('test',wrong=True)
     def test_moved(self): self.simulate('test',move=True)
