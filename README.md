@@ -207,7 +207,12 @@ removes that reserved port from VLAN 1 and sets its PVID in the expected
 table. A reserved port can also stay on VLAN 1. Labencio never provisions
 these permanent VLANs. It checks the table before setup and during recovery.
 Keep the same configuration until the session has been restored.
-Reserved ports cannot be used for the installation target or server.
+
+Set `excluded_hosts` (names and IP addresses) and `excluded_macs` under
+`[pxe]` to exclude targets from both `install` and standalone `pxe`.
+Standalone PXE uses the supplied name and inventory without switch discovery.
+List any alternate SSH names or IP addresses you use. Reserved ports cannot
+be used for the installation target or server.
 Run one installation at a time and avoid concurrent switch administration.
 
 The workstation requires curl and OpenSSH. The target needs Intel AMT

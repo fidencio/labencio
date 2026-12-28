@@ -29,6 +29,10 @@ pub(super) struct Pxe {
     #[serde(default)]
     switch_keyring: bool,
     #[serde(default)]
+    excluded_hosts: Vec<String>,
+    #[serde(default)]
+    excluded_macs: Vec<String>,
+    #[serde(default)]
     layout: switch::Layout,
 }
 
@@ -92,6 +96,34 @@ impl Record {
         );
         Ok(ports)
     }
+}
+
+pub(super) fn check_target(cfg: &Config, name: &str) -> Result<()> {
+    let Some(p) = cfg.network.as_ref().and_then(|n| n.pxe.as_ref()) else {
+        return Ok(());
+    };
+    let canonical = cfg.aliases.get(name).map(String::as_str).unwrap_or(name);
+    let host = cfg.hosts.get(canonical);
+    let excluded = |s: &str| {
+        let s = s.trim_end_matches('.');
+        let short = s.split('.').next().unwrap_or(s);
+        p.excluded_hosts
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(s) || id.eq_ignore_ascii_case(short))
+    };
+    ensure!(
+        !excluded(name)
+            && !excluded(canonical)
+            && !host.is_some_and(|h| {
+                h.host_key_alias.as_deref().is_some_and(excluded)
+                    || h.ip.is_some_and(|ip| excluded(&ip.to_string()))
+                    || h.ethernet_mac.as_ref().is_some_and(|mac| {
+                        p.excluded_macs.iter().any(|m| m.eq_ignore_ascii_case(mac))
+                    })
+            }),
+        "{name} is excluded from PXE by networks.toml"
+    );
+    Ok(())
 }
 
 fn ssh() -> Command {
@@ -297,6 +329,7 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     ensure!(wake::valid_host(name), "Invalid target");
     let cfg = read_config(false)?;
+    check_target(&cfg, name)?;
     let host = cfg.hosts.get(name).context("Unknown target")?;
     let mac = host
         .ethernet_mac

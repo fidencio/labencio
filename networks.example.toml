@@ -22,7 +22,10 @@ subnet = "192.168.100.0/24"
 # username = "admin"
 # switch_keyring = true  # Linux with Secret Service
 
-# Optional expected switch table.
+# Optional target exclusions and expected switch table.
+# excluded_hosts = ["runner-a", "runner-b", "10.52.0.25"]
+# excluded_macs = ["02:00:00:00:00:25"]
+#
 # [pxe.layout]
 # uplink = 1
 # reserved_ports = [7, 8]

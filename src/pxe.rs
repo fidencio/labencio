@@ -51,6 +51,7 @@ pub fn run(args: &[String]) -> Result<()> {
         _ => bail!("Expected pxe [--check] HOST"),
     };
     ensure!(crate::wake::valid_host(host), "Invalid SSH host");
+    crate::install::check_target(&crate::read_config(true)?, host)?;
     let output = ssh(host).arg("LC_ALL=C efibootmgr").output()?;
     ensure!(
         output.status.success(),

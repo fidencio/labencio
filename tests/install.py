@@ -121,6 +121,26 @@ class Install(TestCase):
             self.assertEqual(s['reboot'],mode=='install')
             self.assertFalse(record.exists())
             if not interrupt: self.assertTrue(s['stopped'])
+    def test_exclusions(self):
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            for name in ['config','networks','inventory']:
+                (base/(name+'.toml')).write_bytes(Path(name+'.example.toml').read_bytes())
+            with (base/'networks.toml').open('a') as f:
+                f.write('excluded_hosts=["runner", "10.52.0.25"]\n[pxe.layout]\nreserved_ports=[6,7]\n')
+            env = dict(os.environ, HOME=d, PATH=d, LABENCIO_CONFIG=str(base/'config.toml'))
+            def refused(message, *args):
+                result = sp.run(['target/release/labencio', *args], env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+            for name in ['runner', 'runner.local', 'RUNNER', '10.52.0.25']:
+                refused('excluded from PXE', 'pxe', '--check', name)
+                refused('excluded from PXE', 'install', name)
+            network = base/'networks.toml'
+            network.write_text(network.read_text().replace('[pxe]', '[pxe]\nexcluded_macs=["02:00:00:00:00:10"]'))
+            refused('excluded from PXE', 'install', '--test', 'node')
+            refused('excluded from PXE', 'pxe', 'node')
+
     def test_isolation(self): self.simulate('test')
     def test_identity(self): self.simulate('test',wrong=True)
     def test_moved(self): self.simulate('test',move=True)
