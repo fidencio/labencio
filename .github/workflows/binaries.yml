@@ -46,7 +46,7 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal
           export RUSTUP_TOOLCHAIN=1.95.0
           rustc -vV | grep -Fx "host: $TARGET"
-          features=()
+          features=(--no-default-features)
           prefix=labencio
           if [[ "$EDITION" == desktop ]]; then
             features=(--features desktop)
@@ -54,6 +54,7 @@ jobs:
           fi
           cargo build --locked --release "${features[@]}"
           cargo test --locked --release "${features[@]}"
+          python3 tests/update.py
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
           dir="$prefix-v$version-$TARGET"
           mkdir "$dir"
