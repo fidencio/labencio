@@ -27,6 +27,16 @@ with tempfile.TemporaryDirectory() as work:
     devices = render()
     assert set(devices) == {"node", "router", "studio", "rack", "workstation"}
     assert all(d["rect"] and d["ping"] is None and not d["ssh"] for d in devices.values())
+    # The topology, port table and local computer occupy separate click regions.
+    def hits(name, x, y):
+        left, top, right, bottom = devices[name]["rect"]
+        return left <= x <= right and top <= y <= bottom
+
+    assert hits("router", 1190, 151)
+    assert hits("rack", 2160, 220)
+    assert hits("studio", 1200, 313)
+    assert hits("node", 427, 531)
+    assert hits("workstation", 427, 1760)
     assert devices["node"]["port"] == 2
     assert devices["node"]["model"] == "Example server"
     frames = [Path(tag.text) for tag in ET.parse(folder / "live.xml").iter("from")]

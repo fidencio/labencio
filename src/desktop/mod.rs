@@ -162,7 +162,9 @@ fn inventory(cfg: &Config, s: &Settings, source: Option<Ipv4Addr>) -> Result<Vec
                 .map(u16::to_string)
                 .collect::<Vec<_>>()
                 .join("/");
-            role = if role.is_empty() {
+            role = if role == "LAN" {
+                format!("LAN + {ids}")
+            } else if role.is_empty() {
                 format!("VLAN {ids}")
             } else {
                 format!("VLAN {ids} / {role}")
