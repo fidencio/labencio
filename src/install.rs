@@ -357,7 +357,10 @@ fn public_key(text: &str) -> Result<String> {
 pub fn run(args: &[String]) -> Result<()> {
     let manual = match args {
         [flag, arch, port, _, ..] if flag == "--manual" || flag == "--manual-check" => {
-            ensure!(args.len() == 4, "Expected ARCH PORT HOST");
+            ensure!(
+                args.len() == 4 || (args.len() == 5 && flag == "--manual"),
+                "Expected ARCH PORT HOST [KEY.pub]"
+            );
             let machine = match arch.as_str() {
                 "arm64" => "aarch64",
                 "amd64" => "x86_64",
@@ -507,6 +510,16 @@ pub fn run(args: &[String]) -> Result<()> {
         if amt { "AMT" } else { "local" }
     );
     remote(&p.server,&format!("set -e; test -r {tree}/tftp/{loader}; test -r {tree}/tftp/{grub}; test -r {tree}/tftp/grub/grub.cfg; test -d {tree}/http; test ! -e /run/labencio-install; test -x /usr/lib/systemd/systemd-socket-proxyd; for t in dnsmasq busybox grub-script-check setpriv curl ip systemd-socket-activate; do command -v \"$t\"; done"))?;
+    let mut seed = String::new();
+    if let Some(file) = args.get(4) {
+        let file = Path::new(file);
+        ensure!(
+            file.extension().is_some_and(|ext| ext == "pub"),
+            "Expected .pub file"
+        );
+        seed = public_key(&fs::read_to_string(file)?)?;
+        checked(Command::new("ssh-keygen").args(["-l", "-f"]).arg(file))?;
+    }
     let (iface, candidate) = if manual.is_none() {
         let iface = interface(name, &mac)?;
         let initial = remote(name, "LC_ALL=C efibootmgr")?;
@@ -563,7 +576,11 @@ pub fn run(args: &[String]) -> Result<()> {
     } else {
         ("3h", "install")
     };
-    let script = quote(include_str!("install-server.sh"));
+    let script = quote(&format!(
+        "live_key={}\n{}",
+        quote(&seed),
+        include_str!("install-server.sh")
+    ));
     let cmd=format!("sudo systemd-run --expand-environment=no --collect --unit=labencio-install --property=RuntimeMaxSec={limit} /bin/bash -c {script} install {device} {} {ip} {client} {mac} {tree} {original} {token} {uid} {gid} {action} {loader}",p.vlan);
     check_interrupt()?;
     checked(ssh().args(["-tt", &p.server, &cmd]))?;

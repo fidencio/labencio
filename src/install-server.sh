@@ -53,6 +53,11 @@ rewrite_menu() {
   sed -i "s/$old:8080/$server:8080/g; s/^set timeout=.*/set timeout=-1/; /^[[:space:]]*linux[[:space:]]/s/ ---/$masks ---/" "$f"
   grep -Fq "$server:8080" "$f"
   awk '/^[[:space:]]*linux[[:space:]]/ {seen=1; if (!/systemd.mask=sleep.target .* ---/) bad=1} END {exit (!seen || bad)}' "$f"
+  if [[ -n "${live_key:-}" ]]; then
+    if grep -Eq 'autoinstall|ds=nocloud' "$f"; then return 1; fi
+    sed -i "/^[[:space:]]*linux[[:space:]]/s|cloud-config-url=/dev/null|'ds=nocloud;s=http://$server:8081/'|g" "$f"
+    grep -Fq "ds=nocloud;s=http://$server:8081/" "$f"
+  fi
   grub-script-check "$f"
 }
 rewrite_menu "$base/tftp/grub.cfg"
@@ -62,6 +67,14 @@ dns=$!
 in_net busybox httpd -f -p "$server:8080" -h "$tree/http" &
 http=$!
 workers=("$dns" "$http")
+if [[ -n "${live_key:-}" ]]; then
+  mkdir "$base/seed"
+  printf 'instance-id: labencio-%s\n' "$token" > "$base/seed/meta-data"
+  printf '#cloud-config\nssh_authorized_keys:\n  - %s\n' "$live_key" > "$base/seed/user-data"
+  touch "$base/seed/vendor-data"
+  in_net busybox httpd -f -p "$server:8081" -h "$base/seed" &
+  workers+=("$!")
+fi
 fi
 for port in 22 16992 16994; do
   in_net setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups \
@@ -75,6 +88,9 @@ for port in 22 16992 16994; do test -S "$base/$token/$port"; done
 if [[ "$mode" == install ]]; then
 ip netns exec "$ns" curl --noproxy '*' -fsS --max-time 10 "tftp://$server/$loader" | cmp - "$base/tftp/$loader"
 ip netns exec "$ns" curl --noproxy '*' -fsS --max-time 6 "tftp://$server/grub/grub.cfg" | cmp - "$base/tftp/grub/grub.cfg"
+fi
+if [[ -n "${live_key:-}" ]]; then
+  ip netns exec "$ns" curl --noproxy '*' -fsS --max-time 5 "http://$server:8081/user-data" | cmp - "$base/seed/user-data"
 fi
 touch "$base/$token/ready"
 while test ! -f "$base/$token/stop"; do kill -0 "${workers[@]}"; sleep 2; done

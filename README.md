@@ -296,9 +296,9 @@ new live system. The key service stops with the installation service.
 Keep the target powered off and verify its physical switch port. For an ARM64 target on port 4, run
 
     labencio install --manual-check arm64 4 node
-    labencio install --manual arm64 4 node
+    labencio install --manual arm64 4 node ~/.ssh/id_ed25519.pub
 
-Use `amd64` for x86-64. Manual mode verifies the server and uplink and trusts the operator for the target port and architecture. It skips target SSH and BootNext. Wait for “Isolated PXE ready” before choosing IPv4 PXE on the local console. Keep the terminal open until network boot has ended. Type `finish` to restore the LAN. If interrupted after isolation, use `labencio install --restore node` once the client is off or booted locally.
+Use `amd64` for x86-64. The optional public key provides access to the live installer. Manual mode verifies the server and uplink and trusts the operator for the target port and architecture. It skips target SSH and BootNext. Wait for “Isolated PXE ready” before choosing IPv4 PXE on the local console. Keep the terminal open until network boot has ended. Type `finish` to restore the LAN. If interrupted after isolation, use `labencio install --restore node` once the client is off or booted locally.
 
 ### Restoring a session
 
