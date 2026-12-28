@@ -257,8 +257,11 @@ impl Session<'_> {
         );
         Ok(ports)
     }
-    fn isolated(&self, cmd: &str) -> Command {
+    fn isolated(&self, cmd: &str, tty: bool) -> Command {
         let mut c = ssh();
+        if tty {
+            c.arg("-tt");
+        }
         c.args([
             "-oHostname=127.0.0.1",
             "-oProxyJump=none",
@@ -488,17 +491,18 @@ pub fn run(args: &[String]) -> Result<()> {
             "Switch path moved after confirmation"
         );
         check_interrupt()?;
-        remote(
+        checked(ssh().args([
+            "-tt",
             name,
-            &format!("sudo -n ip addr add {client}/24 dev {iface} valid_lft 180 preferred_lft 180"),
-        )?;
+            &format!("sudo ip addr add {client}/24 dev {iface} valid_lft 180 preferred_lft 180"),
+        ]))?;
         Record::new(p, name, &mac, ports).save(&record)?;
         recorded = true;
         check_interrupt()?;
         plan.transition(&sw, false)?;
         sleep(Duration::from_secs(2));
         ensure!(
-            output(&mut s.isolated(&format!("cat /sys/class/net/{iface}/address")))?
+            output(&mut s.isolated(&format!("cat /sys/class/net/{iface}/address"), false))?
                 .eq_ignore_ascii_case(&mac),
             "Wrong machine in isolated network"
         );
@@ -508,7 +512,7 @@ pub fn run(args: &[String]) -> Result<()> {
             println!("Confirmed target SSH host key and NIC over isolated VLAN.");
             return Ok(());
         }
-        let entry = output(&mut s.isolated("LC_ALL=C efibootmgr"))?;
+        let entry = output(&mut s.isolated("LC_ALL=C efibootmgr", false))?;
         ensure!(
             pxe::select_for(&entry, Some(&mac))? == candidate,
             "UEFI network entry changed"
@@ -516,11 +520,11 @@ pub fn run(args: &[String]) -> Result<()> {
         let boot = &candidate[4..8];
         remote(&p.server, &format!("test -f {path}/ready"))?;
         ensure!(sw.read()? == *plan.isolated(), "Isolation changed");
-        let reboot=format!("set -e; export LC_ALL=C; test \"$(efibootmgr)\" = {}; sudo -n efibootmgr -n {boot} >/dev/null; efibootmgr | grep -ix \"BootNext: {boot}\"; sudo -n systemctl reboot --no-block",quote(&entry));
+        let reboot=format!("set -e; export LC_ALL=C; test \"$(efibootmgr)\" = {}; sudo efibootmgr -n {boot} >/dev/null; efibootmgr | grep -ix \"BootNext: {boot}\"; sudo systemctl reboot --no-block",quote(&entry));
         check_interrupt()?;
         // Losing SSH during reboot is expected. Never reconnect possible PXE traffic to the LAN.
         armed = true;
-        if checked(&mut s.isolated(&reboot)).is_err() {
+        if checked(&mut s.isolated(&reboot, true)).is_err() {
             eprintln!("Boot status uncertain. Check console and clear any pending BootNext before restoring LAN.");
         }
         viewer(tmp.path(), name)?;
@@ -557,7 +561,7 @@ pub fn run(args: &[String]) -> Result<()> {
     if recorded {
         fs::remove_file(&record)?;
         if testing {
-            remote(name,&format!("sudo -n ip addr del {client}/24 dev {iface} && test \"$(cat /sys/class/net/{iface}/address)\" = {mac}"))?;
+            checked(ssh().args(["-tt",name,&format!("sudo ip addr del {client}/24 dev {iface} && test \"$(cat /sys/class/net/{iface}/address)\" = {mac}")]))?;
             println!("Normal SSH verified and temporary address removed.");
         }
     }

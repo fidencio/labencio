@@ -217,7 +217,7 @@ Run one installation at a time and avoid concurrent switch administration.
 
 The workstation requires curl and OpenSSH. The target needs Intel AMT
 with DHCP, an active amd64 UEFI network entry, SSH host trust, a matching
-inventory MAC and noninteractive sudo for ip, efibootmgr and systemctl.
+inventory MAC and sudo for ip, efibootmgr and systemctl.
 The Linux server needs interactive sudo, systemd-run with --expand-environment,
 iproute2, util-linux, dnsmasq, BusyBox httpd, curl with TFTP, grub-script-check,
 systemd-socket-activate and /usr/lib/systemd/systemd-socket-proxyd. Its local tree must contain tftp/bootx64.efi, grubx64.efi,
