@@ -27,3 +27,10 @@ sha2 = "0.11"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 secret-service = { version = "5", features = ["rt-async-io-crypto-rust"] }
+gtk = { package="gtk4", version="0.10", optional=true }
+vte4 = { version="0.9", optional=true }
+ab_glyph = { version="0.2", optional=true }
+
+[features]
+wallpaper = ["dep:ab_glyph"]
+desktop = ["wallpaper", "dep:gtk", "dep:vte4"]

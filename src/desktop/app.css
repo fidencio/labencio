@@ -1,0 +1,13 @@
+window {background: #05090b; color: #eaf2f4; font: 15px "DejaVu Sans Mono";}
+.root {padding: 20px 30px;}
+button, passwordentry {background: #10191e; color: #eaf2f4; border: 1px solid #27363e; border-radius: 6px; padding: 8px 14px; min-height: 23px;}
+button:hover {background: #233843;}
+button.active {color: #76f5bc; border-color: #76f5bc;}
+button.danger, .warning {color: #ffc473;}
+button:disabled {opacity: 0.45;}
+.card {background: #10191e; padding: 16px; border-radius: 8px;}
+.title {font-size: 34px; font-weight: bold;}
+.number {font-size: 21px; color: #76f5bc;}
+.accent {color: #76f5bc;}
+.blue {color: #73cafa;}
+.muted {color: #aabec8;}

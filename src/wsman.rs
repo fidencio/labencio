@@ -213,8 +213,8 @@ fn bios_settings(obj: Node) -> Result<String> {
     }
     Ok(body + "</p:AMT_BootSettingData>")
 }
-pub fn execute(ip: Ipv4Addr, pin: Option<tls::Pin>, user: &str, pw: &str, a: Action) -> Result<()> {
-    let c = Client {
+fn client<'a>(ip: Ipv4Addr, pin: Option<tls::Pin>, user: &'a str, pw: &'a str) -> Client<'a> {
+    Client {
         pin,
         url: if pin.is_some() {
             format!("https://{ip}:16993/wsman")
@@ -223,7 +223,16 @@ pub fn execute(ip: Ipv4Addr, pin: Option<tls::Pin>, user: &str, pw: &str, a: Act
         },
         user,
         pw,
-    };
+    }
+}
+#[cfg(all(feature = "desktop", target_os = "linux"))]
+pub(super) fn is_off(ip: Ipv4Addr, pin: Option<tls::Pin>, user: &str, pw: &str) -> Result<bool> {
+    let state = client(ip, pin, user, pw).enumerate("CIM_AssociatedPowerManagementService")?;
+    let doc = Document::parse(&state)?;
+    Ok(find(&doc, "PowerState")? == "8")
+}
+pub fn execute(ip: Ipv4Addr, pin: Option<tls::Pin>, user: &str, pw: &str, a: Action) -> Result<()> {
+    let c = client(ip, pin, user, pw);
     match a {
         Action::Status => {
             for (cls, keys) in [
