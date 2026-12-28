@@ -407,7 +407,13 @@ pub fn run(args: &[String]) -> Result<()> {
     let device = interface(&p.server, &server_mac)?;
     remote(&p.server,&format!("set -e; test -r {tree}/tftp/bootx64.efi; test -r {tree}/tftp/grub/grub.cfg; test -d {tree}/http; test ! -e /run/labencio-install; test -x /usr/lib/systemd/systemd-socket-proxyd; for t in dnsmasq busybox grub-script-check setpriv curl ip systemd-socket-activate; do command -v \"$t\"; done"))?;
     let iface = interface(name, &mac)?;
-    pxe::run(&["--check".into(), name.clone()])?;
+    let initial = remote(name, "LC_ALL=C efibootmgr")?;
+    let candidate = pxe::select_for(&initial, Some(&mac))?;
+    println!(
+        "{name} one-time boot candidate {}",
+        candidate.split('\t').next().unwrap().escape_default()
+    );
+    let candidate = candidate.to_owned();
     let sw = Switch::login(p)?;
     ensure!(
         sw.read()? == expected,
@@ -503,7 +509,11 @@ pub fn run(args: &[String]) -> Result<()> {
             return Ok(());
         }
         let entry = output(&mut s.isolated("LC_ALL=C efibootmgr"))?;
-        let boot = &pxe::select(&entry)?[4..8];
+        ensure!(
+            pxe::select_for(&entry, Some(&mac))? == candidate,
+            "UEFI network entry changed"
+        );
+        let boot = &candidate[4..8];
         remote(&p.server, &format!("test -f {path}/ready"))?;
         ensure!(sw.read()? == *plan.isolated(), "Isolation changed");
         let reboot=format!("set -e; export LC_ALL=C; test \"$(efibootmgr)\" = {}; sudo -n efibootmgr -n {boot} >/dev/null; efibootmgr | grep -ix \"BootNext: {boot}\"; sudo -n systemctl reboot --no-block",quote(&entry));

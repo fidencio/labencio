@@ -6,6 +6,11 @@ use std::{
 };
 
 pub(crate) fn select(list: &str) -> Result<&str> {
+    select_for(list, None)
+}
+
+pub(crate) fn select_for<'a>(list: &'a str, mac: Option<&str>) -> Result<&'a str> {
+    let mac = mac.map(|s| s.replace(':', "").to_ascii_lowercase());
     ensure!(
         !list.lines().any(|l| l.starts_with("BootNext:")),
         "An existing BootNext is pending. Leave it intact"
@@ -18,10 +23,25 @@ pub(crate) fn select(list: &str) -> Result<&str> {
             return false;
         }
         let s = l[9..].to_ascii_lowercase();
+        if let Some(ref expected) = mac {
+            let path_mac = s
+                .split_once("mac(")
+                .map(|(_, tail)| tail.split([',', ')']).next().unwrap());
+            let label_mac = s
+                .split_once("mac:")
+                .map(|(_, tail)| tail.split(')').next().unwrap());
+            if [path_mac, label_mac]
+                .into_iter()
+                .flatten()
+                .any(|m| m.replace(':', "") != *expected)
+            {
+                return false;
+            }
+        }
         !s.contains("ipv6")
             && !s.contains("http")
             && (s.split('\t').next().unwrap().trim() == "pci lan"
-                || s.contains("ipv4")
+                || (s.contains("ipv4") || s.contains("pxev4"))
                     && (s.contains("pxe") || s.contains("lan") || s.contains("mac(")))
     });
     let entry = candidates
@@ -88,6 +108,15 @@ pub fn run(args: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn matches_wired_uefi_port() {
+        let lines = "Boot0004* UEFI PXEv4 (MAC:001122334455)\tMAC(001122334455,0)/IPv4()\nBoot0008* UEFI PXEv4 (MAC:0011223344AA)\tMAC(0011223344aa,0)/IPv4()";
+        assert!(select(lines).is_err());
+        assert!(select_for(lines, Some("00:11:22:33:44:aa"))
+            .unwrap()
+            .starts_with("Boot0008"));
+        assert!(select_for(lines, Some("00:11:22:33:44:ff")).is_err());
+    }
     #[test]
     fn selects_network_only() {
         assert!(select("Boot001C* PCI LAN\tVenMsg(abc)").is_ok());
