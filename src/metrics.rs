@@ -61,7 +61,33 @@ fn decode(output: &str) -> Result<Value> {
     Ok(result)
 }
 
-fn sample(cfg: &Config, host: Option<&str>, details: bool) -> Result<Value> {
+pub(super) fn ssh_command(cfg: &Config, name: &str) -> Result<Command> {
+    let h = cfg.hosts.get(name).context("Unknown host")?;
+    ensure!(wake::valid_host(name), "Invalid host");
+    let mut ssh = Command::new("ssh");
+    ssh.args([
+        "-S",
+        "none",
+        "-oStrictHostKeyChecking=yes",
+        "-oConnectTimeout=4",
+        "-oClearAllForwardings=yes",
+        "-oForwardAgent=no",
+        "-oProxyJump=none",
+        "-oProxyCommand=none",
+    ]);
+
+    if let (Some(net), Some(ip), Some(user)) = (&cfg.network, h.ip, h.user.as_deref()) {
+        ssh.arg(format!("-oHostName={ip}"))
+            .arg(format!(
+                "-oHostKeyAlias={}",
+                h.host_key_alias.as_deref().unwrap_or(name)
+            ))
+            .args(["-p", &net.ssh_port.to_string(), "-l", user]);
+    }
+    Ok(ssh)
+}
+
+pub(super) fn sample(cfg: &Config, host: Option<&str>, details: bool) -> Result<Value> {
     let gateway = cfg
         .network
         .as_ref()
@@ -87,18 +113,8 @@ fi
 "#,
             );
         }
-        let mut ssh = Command::new("ssh");
-        ssh.args([
-            "-T",
-            "-S",
-            "none",
-            "-oStrictHostKeyChecking=yes",
-            "-oConnectTimeout=4",
-            "-oClearAllForwardings=yes",
-            "-oForwardAgent=no",
-            "-oProxyJump=none",
-            "-oProxyCommand=none",
-        ]);
+        let mut ssh = ssh_command(cfg, name)?;
+        ssh.arg("-T");
         let command = format!("sh <<'LABENCIO_PROBE'\n{script}\nLABENCIO_PROBE");
         let reply =
             wake::run_ssh(ssh, name, &command, Duration::from_secs(10))?.context("Timeout")?;
