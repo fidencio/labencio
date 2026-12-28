@@ -1,0 +1,15 @@
+[Unit]
+Description=Labencio animated hardware map
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/labencio wallpaper
+Environment=LABENCIO_BACKGROUND=%h/.local/share/labencio/live.xml
+Restart=on-failure
+RestartSec=15
+Nice=10
+CPUQuota=50%
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

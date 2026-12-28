@@ -6,3 +6,4 @@ __pycache__/
 /networks.toml
 /inventory.toml
 .labencio-backup-*
+/desktop.toml

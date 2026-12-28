@@ -24,6 +24,83 @@ From the download directory, set the archive name to match your platform.
 Add ~/.local/bin to your PATH. See the configuration steps below.
 OpenSSH and curl are required for management operations. No Labencio command requires Python at runtime.
 
+## Live desktop on GNOME
+
+The optional Linux desktop uses a Rust renderer, GTK 4 and VTE. Build it from
+source. The default CLI build keeps its original dependencies. On Ubuntu add
+`libgtk-4-dev libvte-2.91-gtk4-dev pkg-config fonts-dejavu-core iproute2
+iputils-ping openssh-client curl` to the normal build and runtime tools.
+
+    cargo build --locked --release --features desktop
+    target/release/labencio wallpaper --preview /tmp/lab-preview
+    target/release/labencio wallpaper --once
+    target/release/labencio desktop --test
+    desktop/install.sh
+
+Use your own Labencio configuration first. The installer targets the default
+`~/.config/labencio/config.toml`. It replaces `~/.local/bin/labencio`, installs
+a launcher and a systemd user unit, sets the light and dark wallpapers, and
+registers **Super+Alt+B**. Back up your previous binary and GNOME settings
+if you want to restore them. Stop updates with
+`systemctl --user disable --now labencio-wallpaper.service` and choose another
+background in GNOME Settings.
+
+### What gets displayed
+
+- The service rereads inventory and network settings every 30 seconds. Add
+  optional hardware descriptions and OS controls in `inventory.toml`, and
+  switch ports, uplinks, VLANs and mesh nodes in `networks.toml`. See the
+  example files. Unassigned computers appear automatically. Large inventories
+  rotate through pages.
+- Optionally copy `desktop.example.toml` to `desktop.toml` beside the main
+  configuration. Set the local IPv4 address to restrict remote polling to that
+  source. The service checks for a direct route to the configured gateway.
+  Other networks can reuse the same subnet. Keep SSH host keys verified and
+  use the desktop on trusted networks.
+- The dots show ICMP results. A management controller can answer while the
+  OS is asleep. Mesh replies require a matching neighbor MAC. SSH indicates
+  a successful login and probe. AMT indicates a management response. An
+  em dash means a measurement is unavailable. CPU, memory, filesystem usage,
+  uptime, temperature and network rates depend on OS support. ACPI identifies
+  a firmware thermal zone. Runner state uses the listener and worker processes.
+- The service uses read-only SSH probes with strict host key checking. Check
+  aliases with `labencio sync-ssh --local --check`. The current snapshot and
+  two PNG frames live under `$XDG_RUNTIME_DIR/labencio`. GNOME reads the
+  animation from `~/.local/share/labencio/live.xml`. These files and previews
+  contain private network information.
+- Use `--features wallpaper` for rendering alone. A preview skips probes.
+  `labencio wallpaper` runs continuously and `--once` samples once. The
+  dashboard reads the current snapshot. Run `journalctl --user -u
+  labencio-wallpaper.service` to diagnose missing updates.
+
+### Interaction
+
+Open **Super+Alt+B** and click a row or use the arrow keys. Select another
+machine in the sidebar. **Open SSH** starts an embedded terminal after a
+verified login. **Machine details** or **Ctrl+Shift+D** returns to the host
+without disconnecting. Use **Resume SSH** to return, **Ctrl+Shift+C/V** to
+copy or paste, and `exit` to disconnect. Escape backs out of the dashboard
+outside the terminal.
+
+Wake uses the existing Wake-on-LAN registration and checks for SSH. Remote
+OS shutdown and reboot require an explicit hardware setting. Local controls
+use systemd. Forced operations use the configured AMT provider and can lose
+unsaved work. Power cycle turns the machine off, checks for the off state,
+then requests power on. Check the machine manually if the second step fails.
+The dashboard asks for confirmation inline and never saves typed passwords.
+
+### Machine-readable reports
+
+    labencio list --json
+    labencio status --json
+    labencio metrics --json
+    labencio metrics --json node --details
+    labencio metrics --json --local
+
+Run `python3 tests/fleet.py` and `python3 tests/desktop.py` against the
+desktop release build for offline integration tests. The installed desktop
+has no Python dependency.
+
 ## Build from source and configure
 
 Build with a recent stable Rust toolchain and a system linker. On Ubuntu the desktop needs Wayland or X11, libxkbcommon0 and, for X11, libxkbcommon-x11-0. On macOS install the Xcode command line tools. Management requests use system curl with Digest support.

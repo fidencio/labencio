@@ -1,0 +1,15 @@
+# Optional file alongside config.toml
+refresh_seconds = 30
+accent = "#76f5bc"
+show_free_ports = true
+
+[local]
+# name defaults to the system hostname
+name = "workstation"
+# Set ip to suppress remote polling on other networks.
+# ip = "10.52.0.50"
+model = "Example laptop"
+port = "Wi-Fi"
+ram = "32 GB"
+drives = "1 TB"
+role = "Admin"
