@@ -24,3 +24,9 @@ with tempfile.TemporaryDirectory() as root:
     path=home/'networks.toml'
     path.write_text(path.read_text().replace('port = 2\n','port = 1\n'))
     run('list','--json',ok=False)
+    path.write_text(Path('networks.example.toml').read_text())
+    ssh.write_text('#!/bin/sh\necho "net eth0 4 6"\necho "usage CPU 41000 12% 567 2.5 31"\n')
+    assert run('metrics','--json')['hosts']['node']['temperature_c']==41
+    run('metrics','--json','unregistered',ok=False)
+    ssh.write_text('#!/bin/sh\nexit 1\n')
+    assert run('metrics','--json')['hosts']=={'node':None}

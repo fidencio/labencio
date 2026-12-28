@@ -101,16 +101,16 @@ fn setup(dir: &Path, host: &str, cfg: &super::Config) -> Result<()> {
     println!("Registered {host} ({dev}, {mac}).");
     Ok(())
 }
-struct Reply {
-    success: bool,
-    out: String,
+pub(super) struct Reply {
+    pub success: bool,
+    pub out: String,
     err: String,
 }
 fn batch(host: &str, command: &str, timeout: Duration) -> Result<Option<Reply>> {
     run_ssh(ssh(), host, command, timeout)
 }
 
-fn run_ssh(
+pub(super) fn run_ssh(
     mut client: Command,
     host: &str,
     command: &str,
