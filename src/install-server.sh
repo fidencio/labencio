@@ -76,7 +76,7 @@ if [[ -n "${live_key:-}" ]]; then
   workers+=("$!")
 fi
 fi
-for port in 22 16992 16994; do
+for port in 22 16992 16993 16994 16995; do
   in_net setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups \
     systemd-socket-activate --listen="$base/$token/$port" \
     /usr/lib/systemd/systemd-socket-proxyd "$client:$port" &
@@ -84,7 +84,7 @@ for port in 22 16992 16994; do
 done
 sleep 2
 kill -0 "${workers[@]}"
-for port in 22 16992 16994; do test -S "$base/$token/$port"; done
+for port in 22 16992 16993 16994 16995; do test -S "$base/$token/$port"; done
 if [[ "$mode" == install ]]; then
 ip netns exec "$ns" curl --noproxy '*' -fsS --max-time 10 "tftp://$server/$loader" | cmp - "$base/tftp/$loader"
 ip netns exec "$ns" curl --noproxy '*' -fsS --max-time 6 "tftp://$server/grub/grub.cfg" | cmp - "$base/tftp/grub/grub.cfg"

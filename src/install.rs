@@ -500,11 +500,22 @@ pub fn run(args: &[String]) -> Result<()> {
         "x86_64" => ("bootx64.efi", "grubx64.efi", "amd64"),
         other => bail!("Unsupported target architecture {other}"),
     };
-    let amt = manual.is_none()
-        && matches!(
-            host.console.as_ref().and_then(|id| cfg.providers.get(id)),
-            Some(Provider::Amt { .. })
-        );
+    let console = host.console.as_ref().and_then(|id| cfg.providers.get(id));
+    let amt = manual.is_none() && matches!(console, Some(Provider::Amt { .. }));
+    let pin = match console {
+        Some(Provider::Amt {
+            tls_spki_sha256,
+            allow_plaintext,
+            ..
+        }) if amt => {
+            ensure!(
+                *allow_plaintext != tls_spki_sha256.is_some(),
+                "Choose one AMT transport"
+            );
+            *tls_spki_sha256
+        }
+        _ => None,
+    };
     println!(
         "Target {arch}, {loader}, {} console",
         if amt { "AMT" } else { "local" }
@@ -604,7 +615,12 @@ pub fn run(args: &[String]) -> Result<()> {
             .arg("-S")
             .arg(&ctl)
             .args(["-M", "-fNT", "-oExitOnForwardFailure=yes"]);
-        for (local, dest) in [(22022, 22), (16992, 16992), (16994, 16994)] {
+        let (web, kvm) = if pin.is_some() {
+            (16993, 16995)
+        } else {
+            (16992, 16994)
+        };
+        for (local, dest) in [(22022, 22), (web, web), (kvm, kvm)] {
             if (!testing && amt) || dest == 22 {
                 tunnel
                     .arg("-L")
@@ -663,7 +679,7 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
         if amt {
-            viewer(tmp.path(), name)?;
+            viewer(tmp.path(), name, pin)?;
         } else {
             println!("Use the local console. Keep this terminal open. Session limit 3 hours.");
             loop {
@@ -717,17 +733,28 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     result
 }
-fn viewer(dir: &Path, target: &str) -> Result<()> {
+fn viewer(dir: &Path, target: &str, pin: Option<tls::Pin>) -> Result<()> {
     let config = dir.join("console.toml");
-    fs::write(&config,format!("[hosts.\"{target}\"]\nconsole=\"local\"\n[providers.local]\ntype=\"amt\"\naddress=\"127.0.0.1\"\nallow_plaintext=true\n"))?;
+    let transport = match pin {
+        Some(p) => format!("tls_spki_sha256=\"{}\"", p.encoded()),
+        None => "allow_plaintext=true".to_owned(),
+    };
+    fs::write(&config,format!("[hosts.\"{target}\"]\nconsole=\"local\"\n[providers.local]\ntype=\"amt\"\naddress=\"127.0.0.1\"\n{transport}\n"))?;
     loop {
         println!("Close the viewer when the installation has finished. Session limit 3 hours.");
         for i in 0..16 {
             if INTERRUPTED.swap(false, Ordering::SeqCst) {
                 break;
             }
-            let status = output(Command::new("curl").args([
-                "-q",
+            let mut probe = Command::new("curl");
+            probe.arg("-q");
+            let url = if let Some(pin) = pin {
+                pin.curl(&mut probe);
+                "https://127.0.0.1:16993/"
+            } else {
+                "http://127.0.0.1:16992/"
+            };
+            let status = output(probe.args([
                 "--noproxy",
                 "*",
                 "-s",
@@ -737,7 +764,7 @@ fn viewer(dir: &Path, target: &str) -> Result<()> {
                 "/dev/null",
                 "-w",
                 "%{http_code}",
-                "http://127.0.0.1:16992/",
+                url,
             ]));
             if matches!(status.as_deref(), Ok("200" | "301" | "302" | "303" | "401")) {
                 Command::new(env::current_exe()?)

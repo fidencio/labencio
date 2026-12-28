@@ -19,6 +19,9 @@ cmd=args[-1]
 file=Path(os.environ['HOME'])/'state'
 s=json.loads(file.read_text())
 if args[0].endswith('ssh'):
+    if s['tls'] and '-L' in args:
+        assert any('127.0.0.1:16995:' in arg for arg in args)
+        assert not any('127.0.0.1:16994:' in arg for arg in args)
     if s['manual']: assert 'node' not in args and 'efibootmgr' not in cmd
     if cmd.startswith('grep -ilx'): print('eth0')
     elif cmd=='uname -m': print('aarch64' if s['arm'] else 'x86_64')
@@ -46,6 +49,8 @@ if args[0].endswith('ssh'):
 else:
     url=urlparse(cmd)
     if url.hostname=='127.0.0.1':
+        if s['tls']:
+            assert url.scheme=='https' and url.port==16993 and '--pinnedpubkey' in args
         print('401')
     elif url.path=='/logon.cgi':
         assert 'password=test' in sys.stdin.read()
@@ -82,7 +87,7 @@ file.write_text(json.dumps(s))
 '''
 
 class Install(TestCase):
-    def simulate(self,mode,wrong=False,move=False,interrupt=False,arm=False,manual=False):
+    def simulate(self,mode,wrong=False,move=False,interrupt=False,arm=False,manual=False,tls=False):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
             for name in ['config','networks','inventory']:
@@ -92,11 +97,13 @@ class Install(TestCase):
             if not arm:
                 inv=base/'inventory.toml'
                 inv.write_text(inv.read_text().replace('# console =', 'console =').replace('# [providers.node-amt]', '[providers.node-amt]').replace('# type = "amt"', 'type = "amt"').replace('# address = "ssh:node"', 'address = "ssh:node"').replace('# allow_plaintext = true','allow_plaintext = true'))
+            if tls:
+                inv.write_text(inv.read_text().replace('allow_plaintext = true','tls_spki_sha256 = "'+'A'*43+'="'))
             for name in ['ssh','curl']:
                 (base/name).write_text(FAKE)
                 (base/name).chmod(0o700)
             state=base/'state'
-            state.write_text(json.dumps(dict(arm=arm,manual=manual,pkts=[0]*32,step=0,wrong=wrong,move=move,started=False,reboot=False)))
+            state.write_text(json.dumps(dict(tls=tls,arm=arm,manual=manual,pkts=[0]*32,step=0,wrong=wrong,move=move,started=False,reboot=False)))
             env=dict(os.environ,PATH=d,HOME=d,XDG_STATE_HOME=d,LABENCIO_CONFIG=str(base/'config.toml'))
             def start(op):
                 proc=pexpect.spawn('./target/release/labencio',['install']+(['--manual','arm64','4'] if manual and op=='install' else [] if op=='install' else ['--'+op])+['node'],env=env,encoding='utf8',timeout=18)
@@ -159,6 +166,7 @@ class Install(TestCase):
     def test_isolation(self): self.simulate('test')
     def test_identity(self): self.simulate('test',wrong=True)
     def test_moved(self): self.simulate('test',move=True)
+    def test_tls(self): self.simulate('install',tls=True)
     def test_finish(self): self.simulate('install')
     def test_restore(self): self.simulate('install',interrupt=True)
 
