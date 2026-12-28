@@ -54,10 +54,10 @@ else:
         print('var max_port_num = 8; var all_info = {link_status:[6,6,6,6,6,6,6,6],pkts:'+str(s['pkts'])+'};')
     elif url.path.endswith('.htm'):
         i=s['step']
-        d=dict(state=1,portNum=8,lagIds=[0]*8,vids=[1,100] if i else [1],count=2 if i else 1)
+        d=dict(state=1,portNum=8,lagIds=[0]*8,vids=[1,154] if i else [1],count=2 if i else 1)
         default=247 if i==3 else 255
         if 'Pvid' in cmd:
-            d.update(mbrs=[default,136] if i else [255],pvids=[1,1,1,100 if i>=2 else 1,1,1,1,1])
+            d.update(mbrs=[default,136] if i else [255],pvids=[1,1,1,154 if i>=2 else 1,1,1,1,1])
             print('var pvid_ds = '+json.dumps(d))
         else:
             d.update(names=['Default','PXE'] if i else ['Default'],tagMbrs=[0,128] if i else [0],untagMbrs=[default,8] if i else [255])
@@ -66,11 +66,11 @@ else:
         q=parse_qs(url.query)
         if 'pvid' in q:
             assert q['pbm']==['8']
-            step=2 if q['pvid']==['100'] else 1
+            step=2 if q['pvid']==['154'] else 1
         elif 'selVlans' in q:
-            assert q['selVlans']==['100']
+            assert q['selVlans']==['154']
             step=0
-        elif q['vid']==['100']:
+        elif q['vid']==['154']:
             assert q['selType_1']==['2'] and q['selType_8']==['1'] and q['selType_4']==['0']
             step=1
         else:

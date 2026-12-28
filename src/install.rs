@@ -796,7 +796,7 @@ mod tests {
     fn legacy_record() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("record");
-        fs::write(&path,r#"{"switch":"10.52.0.20","server":"nas","vlan":100,"target":"node","mac":"02:00:00:00:00:10","port":6,"server_port":8,"uplink_port":1}"#).unwrap();
+        fs::write(&path,r#"{"switch":"10.52.0.20","server":"nas","vlan":154,"target":"node","mac":"02:00:00:00:00:10","port":6,"server_port":8,"uplink_port":1}"#).unwrap();
         let p = toml::from_str::<network::Network>(include_str!("../networks.example.toml"))
             .unwrap()
             .pxe
