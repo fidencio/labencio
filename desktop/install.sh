@@ -7,6 +7,7 @@ share=$HOME/.local/share
 unit=labencio-wallpaper.service
 dir=$HOME/.config/systemd/user
 build=target/release/labencio
+if [ -x ./labencio ]; then build=./labencio; fi
 test -n "${XDG_RUNTIME_DIR:-}"
 test -z "${LABENCIO_CONFIG:-}" || { echo "Use the default config for the systemd user service." >&2; exit 1; }
 preview=$(mktemp -d)

@@ -9,21 +9,36 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-24.04
+          - edition: cli
+            runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-          - runner: ubuntu-24.04-arm
+          - edition: cli
+            runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-          - runner: macos-15
+          - edition: cli
+            runner: macos-15
             target: aarch64-apple-darwin
+          - edition: desktop
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - edition: desktop
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Install desktop build dependencies
+        if: matrix.edition == 'desktop'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libvte-2.91-gtk4-dev fonts-dejavu-core xvfb xauth
       - name: Test and package the native binary
         shell: bash
         env:
+          EDITION: ${{ matrix.edition }}
           TARGET: ${{ matrix.target }}
           CARGO_PROFILE_RELEASE_STRIP: debuginfo
         run: |
@@ -31,12 +46,29 @@ jobs:
           rustup toolchain install 1.95.0 --profile minimal
           export RUSTUP_TOOLCHAIN=1.95.0
           rustc -vV | grep -Fx "host: $TARGET"
-          cargo build --locked --release
-          cargo test --locked --release
+          features=()
+          prefix=labencio
+          if [[ "$EDITION" == desktop ]]; then
+            features=(--features desktop)
+            prefix=labencio-desktop
+          fi
+          cargo build --locked --release "${features[@]}"
+          cargo test --locked --release "${features[@]}"
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
-          dir="labencio-v$version-$TARGET"
+          dir="$prefix-v$version-$TARGET"
           mkdir "$dir"
           cp target/release/labencio README.md *.example.toml "$dir/"
+          if [[ "$EDITION" == desktop ]]; then
+            cp -R desktop "$dir/"
+            python3 tests/desktop.py
+            runtime=$(mktemp -d)
+            for name in config inventory networks desktop; do
+              cp "$name.example.toml" "$runtime/$name.toml"
+            done
+            export LABENCIO_CONFIG="$runtime/config.toml" XDG_RUNTIME_DIR="$runtime"
+            "$dir/labencio" wallpaper --preview "$runtime/labencio"
+            GSK_RENDERER=cairo xvfb-run -a "$dir/labencio" desktop --test
+          fi
           "$dir/labencio" --version | grep -Fx "labencio $version"
           "$dir/labencio" --help
           file "$dir/labencio"
@@ -49,6 +81,6 @@ jobs:
           tar -czf "$dir.tar.gz" "$dir"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: labencio-${{ matrix.target }}
-          path: labencio-v*.tar.gz
+          name: labencio-${{ matrix.edition }}-${{ matrix.target }}
+          path: labencio*-v*.tar.gz
           if-no-files-found: error
