@@ -2,10 +2,6 @@
 
 Remote console, boot and power controls for a small lab. The built-in AMT provider draws the desktop in a native Rust window on Linux and macOS. No browser, npm, VNC viewer, or local listening port is involved.
 
-Build from source for routed inventory, wake relays, shared switch layouts,
-PXE exclusions, ARM64 and manual installs, or live installer keys. The v0.3.0
-release archives predate these features.
-
 ## Install a binary
 
 Download the archive for your platform and SHA256SUMS from the
@@ -17,7 +13,7 @@ has an ad hoc signature and is not notarized by Apple.
 
 From the download directory, set the archive name to match your platform.
 
-    archive=labencio-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
+    archive=labencio-v0.4.0-x86_64-unknown-linux-gnu.tar.gz
     grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &&
         tar -xzf "$archive" &&
         cd "${archive%.tar.gz}" &&
