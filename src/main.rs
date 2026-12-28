@@ -19,6 +19,7 @@ mod onboard;
 mod pxe;
 mod rfb;
 mod sync;
+mod tls;
 mod viewer;
 mod wake;
 mod wsman;
