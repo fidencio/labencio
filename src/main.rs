@@ -24,6 +24,7 @@ mod pxe;
 mod rfb;
 mod sync;
 mod tls;
+mod update;
 mod viewer;
 mod wake;
 mod wsman;
@@ -259,6 +260,9 @@ fn read_config(optional: bool) -> Result<Config> {
 }
 fn run() -> Result<()> {
     let mut args: Vec<_> = env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "update") {
+        return update::run(&args[1..]);
+    }
     if args.first().is_some_and(|s| s == "install") {
         return install::run(&args[1..]);
     }
@@ -309,7 +313,7 @@ fn run() -> Result<()> {
         return wake::run(&args[1..]);
     }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h") {
-        println!("Labencio — remote lab management\nlabencio desktop\nlabencio wallpaper [--once]\nlabencio list [--json]\nlabencio status --json\nlabencio metrics --json [HOST|--local] [--details]\nlabencio sync-ssh [--local] [--check|--apply]\nlabencio onboard [--check|--apply] [--passwordless-sudo] [--no-wake] [--external] [USER@]HOST.local\nlabencio status [HOST]\nlabencio external HOST [status|on|off]\nlabencio install [--ports|--check-switch|--check|--test|--restore] HOST\nlabencio install --manual-check ARCH PORT HOST\nlabencio install --manual ARCH PORT HOST [KEY.pub]\nlabencio install --live-key HOST KEY.pub\nlabencio pxe [--check] HOST\nlabencio wake [setup] HOST\nlabencio kvm --check HOST\nlabencio kvm|power-on|power-off|reboot|bios HOST\nAMT bios opens KVM and resets into firmware setup. Power-off, reboot and bios are abrupt.");
+        println!("Labencio — remote lab management\nlabencio update [--check]\nlabencio desktop\nlabencio wallpaper [--once]\nlabencio list [--json]\nlabencio status --json\nlabencio metrics --json [HOST|--local] [--details]\nlabencio sync-ssh [--local] [--check|--apply]\nlabencio onboard [--check|--apply] [--passwordless-sudo] [--no-wake] [--external] [USER@]HOST.local\nlabencio status [HOST]\nlabencio external HOST [status|on|off]\nlabencio install [--ports|--check-switch|--check|--test|--restore] HOST\nlabencio install --manual-check ARCH PORT HOST\nlabencio install --manual ARCH PORT HOST [KEY.pub]\nlabencio install --live-key HOST KEY.pub\nlabencio pxe [--check] HOST\nlabencio wake [setup] HOST\nlabencio kvm --check HOST\nlabencio kvm|power-on|power-off|reboot|bios HOST\nAMT bios opens KVM and resets into firmware setup. Power-off, reboot and bios are abrupt.");
         return Ok(());
     }
     if matches!(args[0].as_str(), "desktop" | "wallpaper") {
