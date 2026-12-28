@@ -15,3 +15,12 @@ wake = true
 # address = "ssh:node"
 # tls_spki_sha256 = "<base64 SHA-256 of DER SubjectPublicKeyInfo>"
 # allow_plaintext = true
+
+# Optional desktop and telemetry metadata.
+[hosts.node.hardware]
+model = "Example server"
+ram = "16 GB"
+drives = "512 GB"
+runner = false
+# Opt in to OS controls using "systemd", "macos" or "reboot".
+os_power = "disabled"

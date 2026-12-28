@@ -10,6 +10,8 @@ pub(super) struct WakeRelay {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Network {
+    #[serde(default)]
+    pub topology: fleet::Topology,
     pub subnet: String,
     #[serde(default)]
     pub routed_inventory: BTreeMap<String, Ipv4Addr>,
@@ -64,6 +66,7 @@ impl Network {
                 && self.peer_ip != self.bastion_ip,
             "Invalid network settings"
         );
+        self.topology.validate(self)?;
         for (name, relay) in &self.wake_relays {
             ensure!(
                 self.routed_inventory.contains_key(name)

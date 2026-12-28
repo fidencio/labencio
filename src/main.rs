@@ -12,6 +12,7 @@ use std::{
 use zeroize::Zeroizing;
 mod copy;
 mod external;
+mod fleet;
 mod install;
 mod kvm;
 mod network;
@@ -71,6 +72,8 @@ struct Config {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Host {
+    #[serde(default)]
+    hardware: fleet::Hardware,
     ip: Option<Ipv4Addr>,
     user: Option<String>,
     host_key_alias: Option<String>,
@@ -303,7 +306,14 @@ fn run() -> Result<()> {
         return wake::run(&args[1..]);
     }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h") {
-        println!("Labencio — remote lab management\nlabencio list\nlabencio sync-ssh [--local] [--check|--apply]\nlabencio onboard [--check|--apply] [--passwordless-sudo] [--no-wake] [--external] [USER@]HOST.local\nlabencio status [HOST]\nlabencio external HOST [status|on|off]\nlabencio install [--ports|--check-switch|--check|--test|--restore] HOST\nlabencio install --manual-check ARCH PORT HOST\nlabencio install --manual ARCH PORT HOST [KEY.pub]\nlabencio install --live-key HOST KEY.pub\nlabencio pxe [--check] HOST\nlabencio wake [setup] HOST\nlabencio kvm --check HOST\nlabencio kvm|power-on|power-off|reboot|bios HOST\nAMT bios opens KVM and resets into firmware setup. Power-off, reboot and bios are abrupt.");
+        println!("Labencio — remote lab management\nlabencio list [--json]\nlabencio status --json\nlabencio sync-ssh [--local] [--check|--apply]\nlabencio onboard [--check|--apply] [--passwordless-sudo] [--no-wake] [--external] [USER@]HOST.local\nlabencio status [HOST]\nlabencio external HOST [status|on|off]\nlabencio install [--ports|--check-switch|--check|--test|--restore] HOST\nlabencio install --manual-check ARCH PORT HOST\nlabencio install --manual ARCH PORT HOST [KEY.pub]\nlabencio install --live-key HOST KEY.pub\nlabencio pxe [--check] HOST\nlabencio wake [setup] HOST\nlabencio kvm --check HOST\nlabencio kvm|power-on|power-off|reboot|bios HOST\nAMT bios opens KVM and resets into firmware setup. Power-off, reboot and bios are abrupt.");
+        return Ok(());
+    }
+    if args == ["list", "--json"] || args == ["status", "--json"] {
+        println!(
+            "{}",
+            fleet::snapshot(&read_config(true)?, args[0] == "status")?
+        );
         return Ok(());
     }
     let inventory = args == ["list"] || args == ["status"];
@@ -441,6 +451,7 @@ mod tests {
     #[test]
     fn routes() {
         let h = Host {
+            hardware: Default::default(),
             ip: None,
             user: None,
             host_key_alias: None,
