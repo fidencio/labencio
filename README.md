@@ -2,6 +2,10 @@
 
 Remote console, boot and power controls for a small lab. The built-in AMT provider draws the desktop in a native Rust window on Linux and macOS. No browser, npm, VNC viewer, or local listening port is involved.
 
+Build from source for routed inventory, wake relays, shared switch layouts,
+PXE exclusions, ARM64 and manual installs, or live installer keys. The v0.3.0
+release archives predate these features.
+
 ## Install a binary
 
 Download the archive for your platform and SHA256SUMS from the
@@ -37,8 +41,14 @@ Build with a recent stable Rust toolchain and a system linker. On Ubuntu the des
 
 Replace the example node or start with an empty inventory file. The inventory
 owns IPs, SSH users, host-key aliases, MACs, wake flags and provider routes.
-The network file describes one private IPv4 LAN, a RouterOS router and a Linux
-WireGuard bastion. Edit both files before use. Their paths resolve relative
+The network file describes the main private IPv4 LAN, a RouterOS router and
+a Linux WireGuard bastion. For a machine on a routed VLAN, add its inventory
+name and exact private IP to `routed_inventory`. A stale address in either
+file stops inventory loading. Remove the mapping and any wake relay when
+moving a machine back to the main LAN. Onboarding and external access
+management still require a LAN address.
+
+Edit both files before use. Their paths resolve relative
 to config.toml. Keep these files private and separate from the source tree.
 
 Run `labencio sync-ssh --local --apply` to generate workstation shortcuts
