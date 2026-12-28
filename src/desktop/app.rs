@@ -4,9 +4,10 @@ use gtk::{gdk, gio, glib, prelude::*};
 use power::Op;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use vte4::prelude::*;
-type Panel = gtk::Box;
+mod view;
 
 enum Event {
+    More,
     Map,
     Select(String),
     Step(isize),
@@ -37,28 +38,14 @@ struct Ui {
     messages: BTreeMap<String, String>,
     quitting: bool,
     stale: bool,
-}
-fn panel(horizontal: bool, spacing: i32) -> Panel {
-    Panel::new(
-        if horizontal {
-            gtk::Orientation::Horizontal
-        } else {
-            gtk::Orientation::Vertical
-        },
-        spacing,
-    )
-}
-fn label(text: &str, class: &str) -> gtk::Label {
-    let l = gtk::Label::new(Some(text));
-    l.add_css_class(class);
-    l.set_xalign(0.);
-    l.set_wrap(true);
-    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    l
+    size: (i32, i32),
+    page: usize,
+    css: gtk::CssProvider,
 }
 fn button(text: &str, tx: &Sender<Event>, event: impl Fn() -> Event + 'static) -> gtk::Button {
     let b = gtk::Button::with_label(text);
     let tx = tx.clone();
+    b.set_cursor_from_name(Some("pointer"));
     b.connect_clicked(move |_| {
         let _ = tx.send(event());
     });
@@ -76,25 +63,16 @@ fn snapshot(folder: &Path) -> Result<Snapshot> {
         &fs::read(folder.join("status.json")).context("Start labencio wallpaper first")?,
     )?;
     ensure!(!s.devices.is_empty(), "No devices");
+    let mut s = s;
+    s.devices.sort_by_key(|d| match d.kind {
+        Kind::Local => 0,
+        Kind::Host => 1,
+        _ => 2,
+    });
     Ok(s)
 }
 fn expired(s: &Snapshot) -> bool {
     now().abs_diff(s.at) > s.refresh.saturating_mul(2).max(40)
-}
-fn status(d: &Device) -> &'static str {
-    if d.kind == Kind::Local {
-        "Local"
-    } else if d.ssh {
-        "SSH verified"
-    } else if d.amt {
-        "AMT responding"
-    } else {
-        match d.ping {
-            Some(true) => "Ping reply",
-            Some(false) => "No ping reply",
-            None => "Unknown",
-        }
-    }
 }
 impl Ui {
     fn device(&self) -> Option<&Device> {
@@ -124,328 +102,6 @@ impl Ui {
             let _ = tx.send(Event::Details(name, at, result.unwrap_or_default()));
         });
     }
-    fn map(&self) -> gtk::Picture {
-        let pic = gtk::Picture::for_filename(self.folder.join("high.png"));
-        pic.set_vexpand(true);
-        pic.set_hexpand(true);
-        let click = gtk::GestureClick::new();
-        let tx = self.tx.clone();
-        let hits = self
-            .data
-            .devices
-            .iter()
-            .filter_map(|d| Some((d.rect?, d.name.clone())))
-            .collect::<Vec<_>>();
-        click.connect_released(move |g, _, x, y| {
-            let Some(w) = g.widget() else { return };
-            let (width, height) = (w.width() as f64, w.height() as f64);
-            let scale = (width / 3072.).min(height / 1920.);
-            let (x, y) = (
-                ((x - width / 2.) / scale + 1536.) as i32,
-                ((y - height / 2.) / scale + 960.) as i32,
-            );
-            for ([a, b, c, e], name) in &hits {
-                if (*a..=*c).contains(&x) && (*b..=*e).contains(&y) {
-                    let _ = tx.send(Event::Select(name.clone()));
-                    break;
-                }
-            }
-        });
-        pic.add_controller(click);
-        pic
-    }
-    fn controls(&self, d: &Device) -> Panel {
-        let bar = panel(true, 10);
-        let tx = &self.tx;
-        if self.busy.contains(&d.name) {
-            bar.append(&label("Working…", "accent"));
-            return bar;
-        }
-        if let Some(op) = self.pending {
-            bar.append(&label(&format!("{} {}?", op.title(), d.name), "warning"));
-            let entry = gtk::PasswordEntry::new();
-            if power::needs_input(d, &self.cfg, op) {
-                bar.append(&label(
-                    if op.hardware() {
-                        "AMT password"
-                    } else {
-                        "sudo password"
-                    },
-                    "muted",
-                ));
-                bar.append(&entry);
-                let e = entry.clone();
-                glib::idle_add_local_once(move || {
-                    e.grab_focus();
-                });
-            }
-            let target = d.name.clone();
-            let confirm = button("Confirm", tx, move || {
-                let secret = Zeroizing::new(entry.text().to_string());
-                entry.set_text("");
-                Event::Run(target.clone(), op, secret)
-            });
-            confirm.add_css_class("danger");
-            if let Some(entry) = bar
-                .last_child()
-                .and_then(|w| w.downcast::<gtk::PasswordEntry>().ok())
-            {
-                let b = confirm.downgrade();
-                entry.connect_activate(move |_| {
-                    if let Some(b) = b.upgrade() {
-                        b.emit_clicked()
-                    }
-                });
-            }
-            bar.append(&confirm);
-            bar.append(&button("Cancel", tx, || Event::Cancel));
-            return bar;
-        }
-        let resume = self.sessions.contains_key(&d.name);
-        let b = button(if resume { "Resume SSH" } else { "Open SSH" }, tx, || {
-            Event::Open
-        });
-        b.set_sensitive(resume || self.fresh(d) && d.ssh);
-        b.add_css_class("active");
-        bar.append(&b);
-        for op in power::options(d, &self.cfg) {
-            let target = d.name.clone();
-            let b = button(op.title(), tx, move || {
-                if op == Op::Wake {
-                    Event::Run(target.clone(), op, Zeroizing::new(String::new()))
-                } else {
-                    Event::Ask(op)
-                }
-            });
-            b.set_sensitive(self.fresh(d) && !(op == Op::Wake && d.ssh));
-            if op.hardware() {
-                b.add_css_class("danger")
-            }
-            bar.append(&b)
-        }
-        bar
-    }
-    fn detail(&self, d: &Device) -> Panel {
-        let col = panel(false, 16);
-        col.set_hexpand(true);
-        col.append(&label(&d.name, "title"));
-        let port = d.port.map(|p| format!("P{p}")).unwrap_or_default();
-        let summary = [
-            draw::ip(d),
-            status(d).into(),
-            d.switch.clone(),
-            port,
-            d.role.clone(),
-            d.mac.clone(),
-        ]
-        .into_iter()
-        .filter(|x| !x.is_empty())
-        .collect::<Vec<_>>()
-        .join("   ·   ");
-        col.append(&label(&summary, "accent"));
-        col.append(&self.controls(d));
-        if let Some(message) = self.messages.get(&d.name) {
-            col.append(&label(message, "warning"))
-        }
-        let r = &d.reading;
-        let hw = [&d.model, &d.ram, &d.drives]
-            .into_iter()
-            .filter(|x| !x.is_empty())
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join("   ·   ");
-        if !hw.is_empty() {
-            col.append(&label(&hw, "body"))
-        }
-        if d.runner {
-            col.append(&label(
-                &format!("CI runner   {}", r["runner"].as_str().unwrap_or("Unknown")),
-                "blue",
-            ))
-        }
-        if matches!(d.kind, Kind::Local | Kind::Host) {
-            let cards = panel(true, 10);
-            for (key, name) in [
-                ("cpu_percent", "CPU"),
-                ("memory_percent", "Memory"),
-                ("disk_percent", "Disk"),
-                ("temperature_c", "Temperature"),
-                ("uptime_seconds", "Uptime"),
-            ] {
-                let card = panel(false, 6);
-                card.add_css_class("card");
-                card.set_hexpand(true);
-                card.append(&label(name, "muted"));
-                card.append(&label(&draw::metric(r, key), "number"));
-                cards.append(&card)
-            }
-            col.append(&cards);
-            if r.is_object() {
-                col.append(&label(
-                    &format!(
-                        "{}    ↓ {}    ↑ {}",
-                        r["interface"].as_str().unwrap_or(""),
-                        draw::metric(r, "rx_bytes_per_sec"),
-                        draw::metric(r, "tx_bytes_per_sec")
-                    ),
-                    "blue",
-                ));
-            }
-        }
-        let columns = panel(true, 20);
-        for (heading, keys) in [
-            (
-                "System",
-                &[
-                    ("os", "OS"),
-                    ("kernel", "Kernel"),
-                    ("arch", "Architecture"),
-                    ("chip", "CPU"),
-                    ("cores", "Threads"),
-                    ("load", "Load"),
-                    ("tasks", "Tasks"),
-                ][..],
-            ),
-            (
-                "Memory",
-                &[
-                    ("MemTotal", "Total"),
-                    ("MemAvailable", "Available"),
-                    ("Cached", "Cached"),
-                    ("SwapTotal", "Swap"),
-                    ("SwapFree", "Swap free"),
-                ][..],
-            ),
-            (
-                "Network",
-                &[
-                    ("address", "MAC"),
-                    ("operstate", "Link"),
-                    ("mtu", "MTU"),
-                    ("speed", "Mbit/s"),
-                    ("rxsum", "Received"),
-                    ("txsum", "Sent"),
-                    ("errors", "Errors"),
-                ][..],
-            ),
-        ] {
-            let card = panel(false, 8);
-            card.set_hexpand(true);
-            card.add_css_class("card");
-            let mut rows = vec![];
-            for (key, name) in keys {
-                if let Some(value) = self.details[*key].as_str() {
-                    rows.push(format!("{name}  {value}"))
-                }
-            }
-            if !rows.is_empty() {
-                card.append(&label(heading, "blue"));
-                for row in rows {
-                    card.append(&label(&row, "body"))
-                }
-                columns.append(&card)
-            }
-        }
-        col.append(&columns);
-        if let Some(disks) = self.details["disk"].as_array() {
-            col.append(&label("Filesystems", "blue"));
-            for disk in disks.iter().filter_map(Value::as_str) {
-                col.append(&label(disk, "body"))
-            }
-        }
-        col
-    }
-
-    fn show(&self) {
-        for t in self.sessions.values() {
-            if let Some(parent) = t.parent().and_then(|p| p.downcast::<Panel>().ok()) {
-                parent.remove(t)
-            }
-        }
-        let root = panel(false, 14);
-        root.add_css_class("root");
-        let bar = panel(true, 12);
-        let tx = &self.tx;
-        if self.quitting {
-            bar.append(&label("Quit and disconnect active sessions?", "warning"));
-            bar.append(&button("Disconnect and quit", tx, || Event::Exit));
-            bar.append(&button("Cancel", tx, || Event::Cancel));
-        } else {
-            if self.terminal {
-                bar.append(&button("Machine details", tx, || Event::Back))
-            }
-            if self.device().is_some() {
-                bar.append(&button("Lab map", tx, || Event::Map))
-            }
-            let title = label(
-                if self.stale {
-                    "STALE  /  check wallpaper service"
-                } else if self.data.online {
-                    "LABENCIO  /  LAN"
-                } else {
-                    "LABENCIO  /  away from LAN"
-                },
-                "accent",
-            );
-            title.set_hexpand(true);
-            bar.append(&title);
-            bar.append(&button("Refresh", tx, || Event::Refresh));
-            let quit = button("Quit app", tx, || Event::Quit);
-            if !self.busy.is_empty() {
-                quit.set_sensitive(false);
-                bar.append(&label(
-                    &format!(
-                        "Working on {}",
-                        self.busy.iter().cloned().collect::<Vec<_>>().join(", ")
-                    ),
-                    "warning",
-                ));
-            }
-            bar.append(&quit);
-        }
-        root.append(&bar);
-        if let Some(d) = self.device() {
-            let body = panel(true, 24);
-            let side = panel(false, 6);
-            side.set_size_request(200, -1);
-            for device in &self.data.devices {
-                let name = device.name.clone();
-                let caption = format!(
-                    "{}  {}",
-                    if self.sessions.contains_key(&name) {
-                        "›"
-                    } else if device.ssh || device.kind == Kind::Local {
-                        "●"
-                    } else if device.ping == Some(true) || device.amt {
-                        "◐"
-                    } else {
-                        "○"
-                    },
-                    name
-                );
-                let b = button(&caption, tx, move || Event::Select(name.clone()));
-                if d.name == device.name {
-                    b.add_css_class("active")
-                }
-                side.append(&b);
-            }
-            body.append(&scroll(&side));
-            if let Some(t) = self.sessions.get(&d.name).filter(|_| self.terminal) {
-                body.append(t)
-            } else {
-                let pane = scroll(&self.detail(d));
-                pane.set_hexpand(true);
-                body.append(&pane)
-            }
-            root.append(&body);
-        } else {
-            root.append(&self.map())
-        }
-        self.window.set_child(Some(&root));
-        if let Some(t) = self.sessions.get(&self.selected).filter(|_| self.terminal) {
-            t.grab_focus();
-        }
-    }
     fn open(&mut self) -> Result<()> {
         if self.sessions.contains_key(&self.selected) {
             self.terminal = true;
@@ -472,6 +128,9 @@ impl Ui {
         t.set_font(Some(&gtk::pango::FontDescription::from_string(
             "DejaVu Sans Mono 12",
         )));
+        t.set_color_background(&gdk::RGBA::parse("#071013")?);
+        t.set_color_foreground(&gdk::RGBA::parse("#eaf2f4")?);
+        t.set_color_cursor(Some(&gdk::RGBA::parse("#76f5bc")?));
         t.set_scrollback_lines(20000);
         let name = d.name.clone();
         let tx = self.tx.clone();
@@ -500,6 +159,7 @@ impl Ui {
         Ok(())
     }
     fn select(&mut self, name: String) {
+        self.page = 0;
         self.selected = name;
         self.pending = None;
         self.terminal = false;
@@ -509,6 +169,7 @@ impl Ui {
     fn handle(&mut self, event: Event) -> bool {
         use Event::*;
         match event {
+            More => self.page += 1,
             Map => self.select(String::new()),
             Select(name) => self.select(name),
             Step(delta) => {
@@ -621,7 +282,11 @@ impl Ui {
         true
     }
     fn tick(&mut self, rx: &Receiver<Event>, last: &mut Instant) {
-        let mut changed = false;
+        let size = (self.window.width(), self.window.height());
+        let mut changed = size != self.size && size.0 > 0 && size.1 > 0 && self.pending.is_none();
+        if changed {
+            self.size = size;
+        }
         while let Ok(event) = rx.try_recv() {
             changed |= self.handle(event)
         }
@@ -667,6 +332,8 @@ fn start(app: &gtk::Application, test: bool) -> Result<()> {
     );
     let window = gtk::ApplicationWindow::builder()
         .application(app)
+        .default_width(1200)
+        .default_height(750)
         .title("Labencio")
         .build();
     let (tx, rx) = channel();
@@ -686,6 +353,9 @@ fn start(app: &gtk::Application, test: bool) -> Result<()> {
         messages: BTreeMap::new(),
         quitting: false,
         stale,
+        css,
+        size: (1440, 900),
+        page: 0,
     };
     ui.show();
     if test {
