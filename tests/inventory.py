@@ -45,6 +45,13 @@ allow_plaintext = true
     for bad in ['10.52.0.0','10.52.0.1','10.52.0.255','10.51.0.10']:
         inv.write_text(orig.replace('10.52.0.10',bad))
         run('list',ok=False)
+    original_net = net.read_text()
+    net.write_text('routed_inventory = { node = "10.51.0.10" }\n' + original_net)
+    inv.write_text(orig.replace('10.52.0.10','10.51.0.10'))
+    run('list')
+    inv.write_text(orig.replace('10.52.0.10','10.51.0.11'))
+    run('list',ok=False)
+    net.write_text(original_net)
     inv.write_text(orig)
     net.write_text(net.read_text().replace('wg-lab','wg;bad'))
     run('list',ok=False)

@@ -68,6 +68,8 @@ The native wake command uses inventory wake flags and MACs. Legacy single-file c
 
 Wake checks SSH first. For an offline host it asks the configured MikroTik router to send a magic packet on the configured LAN interface, checks the router acknowledgement, then polls SSH and resends after 30 seconds if needed. Ctrl+C cancels the loop. SSH authentication and host-key failures stop the command. No AMT credentials are used. Wake is separate from the management provider's power-on command.
 
+For a host listed in `routed_inventory`, configure its matching `wake_relays` entry in networks.toml (see networks.example.toml). The relay SSH account needs permission to run `etherwake` on that VLAN. A routed wake without a relay fails before sending any packet. Other hosts use the RouterOS bridge.
+
 An optional symlink named wake pointing to the labencio binary supports the original wake HOST and wake setup HOST syntax. Wake does not require the original script or Python.
 
 ## Try a console

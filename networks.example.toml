@@ -1,3 +1,6 @@
+# Optional routed host. The SSH relay needs etherwake on the target VLAN.
+# routed_inventory = { runner = "10.51.0.10" }
+# wake_relays = { runner = { host = "relay.local", interface = "eth0.24" } }
 subnet = "10.52.0.0/24"
 gateway = "10.52.0.1"
 router = "router"

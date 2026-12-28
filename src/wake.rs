@@ -1,4 +1,4 @@
-//! Wake-on-LAN through a trusted RouterOS SSH alias.
+//! Wake-on-LAN through RouterOS or a VLAN relay over SSH.
 use anyhow::{bail, ensure, Context, Result};
 use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder};
@@ -294,19 +294,36 @@ fn ready(host: &str, timeout: Duration) -> Result<bool> {
     }
     Ok(false)
 }
-fn send(mac: &str, net: &super::network::Network) -> Result<()> {
-    let cmd = format!(
-        "/tool wol interface={} mac={}; :put \"WAKE-SENT\"",
-        net.bridge,
-        mac.to_ascii_uppercase()
-    );
-    let r = batch(&net.router, &cmd, Duration::from_secs(25))?.context("Router SSH timed out")?;
+fn send<'a>(host: &str, mac: &str, net: &'a super::network::Network) -> Result<&'a str> {
+    let mac = mac.to_ascii_uppercase();
+    let (sender, cmd) = if let Some(relay) = net.wake_relays.get(host) {
+        (
+            &relay.host,
+            format!(
+                "etherwake -b -i {} {mac} && echo WAKE-SENT",
+                relay.interface
+            ),
+        )
+    } else {
+        ensure!(
+            !net.routed_inventory.contains_key(host),
+            "Configure a wake relay for routed host {host}"
+        );
+        (
+            &net.router,
+            format!(
+                "/tool wol interface={} mac={mac}; :put \"WAKE-SENT\"",
+                net.bridge
+            ),
+        )
+    };
+    let r = batch(sender, &cmd, Duration::from_secs(25))?.context("Wake sender SSH timed out")?;
     ensure!(
         r.success && r.out.lines().last() == Some("WAKE-SENT"),
-        "Router did not confirm wake packet. {}",
+        "{sender} did not confirm wake packet. {}",
         r.err
     );
-    Ok(())
+    Ok(sender)
 }
 pub fn run(args: &[String]) -> Result<()> {
     let cfg = super::read_config(true)?;
@@ -350,11 +367,11 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         if next.is_none_or(|t| Instant::now() >= t) {
             let net = cfg.net()?;
-            send(mac, net)?;
+            let sender = send(host, mac, net)?;
             next = Some(Instant::now() + INTERVAL);
             println!(
                 "{} sent a wake packet for {host}. Retrying in 30s if needed.",
-                net.router
+                sender
             );
         }
         if let Some(t) = next {

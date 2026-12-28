@@ -2,8 +2,19 @@ use super::*;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+pub(super) struct WakeRelay {
+    pub host: String,
+    pub interface: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Network {
     pub subnet: String,
+    #[serde(default)]
+    pub routed_inventory: BTreeMap<String, Ipv4Addr>,
+    #[serde(default)]
+    pub wake_relays: BTreeMap<String, WakeRelay>,
     pub gateway: Ipv4Addr,
     pub router: String,
     pub bridge: String,
@@ -53,6 +64,16 @@ impl Network {
                 && self.peer_ip != self.bastion_ip,
             "Invalid network settings"
         );
+        for (name, relay) in &self.wake_relays {
+            ensure!(
+                self.routed_inventory.contains_key(name)
+                    && wake::valid_host(name)
+                    && wake::valid_host(&relay.host)
+                    && wake::valid_host(&relay.interface)
+                    && relay.interface.len() <= 15,
+                "Invalid wake relay for {name}"
+            );
+        }
         Ok(())
     }
     pub fn client(&self, ip: Ipv4Addr) -> Result<()> {
@@ -119,7 +140,17 @@ impl Config {
             for (name, h) in &self.hosts {
                 let ip = h.ip.context("Missing inventory IP")?;
                 let net = self.net()?;
-                net.client(ip)?;
+                // Allow explicit routed inventory entries only. Keep LAN-only operations scoped.
+                if net.routed_inventory.get(name) == Some(&ip) {
+                    ensure!(
+                        ip.is_private()
+                            && ![net.gateway, net.bastion_ip, net.peer_ip].contains(&ip)
+                            && !matches!(ip.octets()[3], 0 | 255),
+                        "Invalid routed inventory address {ip}"
+                    );
+                } else {
+                    net.client(ip)?;
+                }
                 ensure!(
                     name != &net.router && name != &net.bastion,
                     "Reserved infrastructure alias"

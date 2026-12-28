@@ -27,6 +27,8 @@ case "$*" in
    case "$*" in *"ethtool"*"wol g"*"eth0 02:ab:cd:00:00:01") exit 0;; *) exit 1;; esac ;;
  *"router /tool wol interface=lan mac=02:AB:CD:00:00:01;"*)
    if [ "$MODE" = retry ];then echo WAKE-SENT; : >"$HOME/up";fi ;;
+ *"relay.local etherwake -b -i eth0.24 02:AB:CD:00:00:01 && echo WAKE-SENT")
+   echo WAKE-SENT; : >"$HOME/up" ;;
  *"testhost true")
    if [ "$MODE" = denied ];then echo 'Permission denied' >&2;exit 255;fi
    [ -f "$HOME/up" ] ;;
@@ -52,3 +54,16 @@ esac
     assert 'online' in run('testhost',alias=True)
     assert calls.read_text().count('/tool wol')==2
     print('Setup, registration permissions, SSH failure, router acknowledgement, retry, and legacy command passed')
+
+    net = config/'networks.toml'
+    base = 'routed_inventory = { testhost = "10.51.0.10" }\n' + net.read_text()
+    net.write_text(base)
+    (home/'up').unlink()
+    run('wake','testhost',ok=False)
+    assert calls.read_text().count('/tool wol') == 2
+    relay = 'wake_relays = { testhost = { host = "relay.local", interface = "eth0.24" } }\n'
+    net.write_text(relay.replace('eth0.24','x;id') + base)
+    run('wake','testhost',ok=False)
+    net.write_text(relay + base)
+    assert 'relay.local sent' in run('wake','testhost')
+    assert calls.read_text().count('etherwake') == 1
