@@ -329,6 +329,31 @@ fn subnet(pxe: &str, lan: &str) -> Result<(Ipv4Addr, Ipv4Addr)> {
     Ok(((ip + 1).into(), (ip + 2).into()))
 }
 
+fn public_key(text: &str) -> Result<String> {
+    ensure!(
+        text.trim().lines().count() == 1,
+        "Expected one SSH public key"
+    );
+    let mut fields = text.split_whitespace();
+    let kind = fields.next().context("Missing key type")?;
+    let data = fields.next().context("Missing public key")?;
+    ensure!(
+        matches!(
+            kind,
+            "ssh-rsa"
+                | "ssh-ed25519"
+                | "ecdsa-sha2-nistp256"
+                | "ecdsa-sha2-nistp384"
+                | "ecdsa-sha2-nistp521"
+        ) && data.len() <= 16384
+            && data
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)),
+        "Invalid public key"
+    );
+    Ok(format!("{kind} {data}"))
+}
+
 pub fn run(args: &[String]) -> Result<()> {
     let manual = match args {
         [flag, arch, port, _, ..] if flag == "--manual" || flag == "--manual-check" => {
@@ -346,6 +371,7 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     let (mode, name) = match args {
         [flag, _, _, name, ..] if manual.is_some() => (flag.as_str(), name),
+        [flag, name, _] if flag == "--live-key" => ("--live-key", name),
         [name] if !name.starts_with('-') => ("install", name),
         [flag, name]
             if matches!(
@@ -411,6 +437,30 @@ pub fn run(args: &[String]) -> Result<()> {
         user: host.user.as_deref().context("Missing SSH user")?,
         record: &record,
     };
+    if mode == "--live-key" {
+        let ports = Record::load(&record, p, name, &mac)?;
+        let plan = Plan::new(ports, p.vlan, &p.layout)?;
+        let (ip, client) = subnet(&p.subnet, &net.subnet)?;
+        let keyfile = Path::new(&args[2]);
+        ensure!(
+            keyfile.extension().is_some_and(|ext| ext == "pub"),
+            "Specify a public .pub file"
+        );
+        let text = fs::read_to_string(keyfile)?;
+        let key = public_key(&text)?;
+        checked(Command::new("ssh-keygen").args(["-l", "-f"]).arg(keyfile))?;
+        ensure!(
+            Switch::login(p)?.read()? == *plan.isolated(),
+            "Unexpected switch state"
+        );
+        let script = quote(include_str!("install-live-key.sh"));
+        let cmd = format!(
+            "sudo /bin/bash -c {script} seed {ip} {client} {mac} {} {}",
+            p.vlan,
+            quote(&key)
+        );
+        return checked(ssh().args(["-tt", &p.server, &cmd]));
+    }
     if mode == "--restore" {
         return s.restore();
     }
@@ -697,6 +747,15 @@ fn viewer(dir: &Path, target: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn live_public_keys() {
+        assert_eq!(
+            public_key("ssh-ed25519 abc+/= comment").unwrap(),
+            "ssh-ed25519 abc+/="
+        );
+        assert!(public_key("-----BEGIN OPENSSH PRIVATE KEY-----").is_err());
+        assert!(public_key("ssh-rsa AAA\nssh-rsa BBB").is_err());
+    }
     #[test]
     fn noisy_counters() {
         let before = [(6, 10, 10); 8];

@@ -276,6 +276,21 @@ login if asked. The server has a three-hour limit. The switch retains changes
 across power loss. If interrupted after boot is requested, isolation stays
 in place to avoid an unintended network boot on the home LAN.
 
+While an interactive Ubuntu installer is running, a second terminal can stage
+one SSH public key for a subsequent PXE boot in the same isolated session.
+
+    labencio install --live-key node ~/.ssh/id_ed25519.pub
+
+Keep the original install terminal open. This command checks the recorded
+switch state and the session DHCP lease. It adds a NoCloud seed on the
+temporary network at port 8081 and updates only the temporary GRUB menus.
+It grants administrative access to the live installer. Use only a trusted
+public key and keep the installation network isolated. This does not enable
+automatic disk installation or configure the installed OS. Use the firmware
+boot menu to select the same wired IPv4 PXE entry again. SSH to the live
+user through localhost port 22022, with a separate known-hosts file for each
+new live system. The key service stops with the installation service.
+
 ### Booting a host with no working OS
 
 Keep the target powered off and verify its physical switch port. For an ARM64 target on port 4, run
