@@ -51,8 +51,10 @@ allow_plaintext = true
     run('list')
     inv.write_text(orig.replace('10.52.0.10','10.51.0.11'))
     run('list',ok=False)
-    net.write_text(original_net)
+    # A stale LAN address must not keep using the VLAN wake relay.
     inv.write_text(orig)
+    run('list',ok=False)
+    net.write_text(original_net)
     net.write_text(net.read_text().replace('wg-lab','wg;bad'))
     run('list',ok=False)
     print('Split inventory, custom port, local sync and network guards passed')

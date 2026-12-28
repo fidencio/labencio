@@ -141,7 +141,8 @@ impl Config {
                 let ip = h.ip.context("Missing inventory IP")?;
                 let net = self.net()?;
                 // Allow explicit routed inventory entries only. Keep LAN-only operations scoped.
-                if net.routed_inventory.get(name) == Some(&ip) {
+                if let Some(expected) = net.routed_inventory.get(name) {
+                    ensure!(ip == *expected, "Routed address mismatch for {name}");
                     ensure!(
                         ip.is_private()
                             && ![net.gateway, net.bastion_ip, net.peer_ip].contains(&ip)
