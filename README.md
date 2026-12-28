@@ -87,7 +87,25 @@ An optional symlink named wake pointing to the labencio binary supports the orig
 
 The console opens in a resizable window and fits the remote display without stretching it. Press Ctrl+Shift+C to copy visible text using local Tesseract English OCR, or Ctrl+Shift+S to copy the original console image. Verify OCR output before using commands or identifiers. Linux requires wl-clipboard on Wayland or xclip on X11. macOS uses pbcopy and osascript. Only text extraction requires Tesseract. Check the launching terminal for copy errors. The interactive window sends keyboard, pointer, buttons and wheel events to the target. Closing the window ends the session. Clipboard contents are never sent to the remote host. The target needs AMT KVM provisioned and its redirection listener enabled. For unattended use, the local consent policy must already allow the connection. Firmware and keyboard layouts can affect particular keys. The raw RGB565 stream uses substantial LAN bandwidth.
 
-This provider targets older, non-TLS AMT on 16992 and 16994. It requires explicit allow_plaintext and private IPv4. Digest authentication does not encrypt screen contents, keys or management traffic. Use an isolated trusted management network. Do not expose these ports to the Internet. This version does not support TLS-only AMT. The address ssh:node uses ssh -G for the HostName only. A proxy route is refused. No SSH tunnel is created. A literal private address also works.
+For TLS-capable AMT, configure the built-in provider with
+`tls_spki_sha256` set to the base64-encoded SHA-256 digest of the DER
+SubjectPublicKeyInfo. Obtain the pin from a trusted provisioning record.
+Verify that management and redirection use the same key. Labencio uses
+that key as the trust anchor for HTTPS on 16993 and KVM on 16995, including
+BIOS reconnection. It does not check the certificate name, expiry or CA
+chain in this mode. Verify key changes independently before updating the pin.
+Management requires curl with HTTPS and --pinnedpubkey support.
+
+Run `labencio kvm --check node` to check the selected transport and KVM
+greeting without sending credentials or opening a window. This does not
+test authentication or video.
+
+Older AMT requires explicit `allow_plaintext = true` on an isolated trusted
+LAN. Ports 16992 and 16994 carry unencrypted management traffic, screen
+contents and keystrokes. Choose exactly one transport per provider.
+Labencio never falls back from TLS to plaintext. Keep all AMT ports off
+the public internet. Use a private IPv4 address or `ssh:node` for direct
+address lookup with `ssh -G`. Proxy routes are refused.
 
 The default password prompt does not save credentials. For an existing keychain entry, set keyring to its service name. The account is the AMT user. macOS uses the security command. Linux uses secret-tool with service and user attributes.
 
@@ -131,7 +149,7 @@ Native JetKVM, PiKVM and Redfish/IPMI adapters are future work. The AMT handshak
     python3 tests/management.py
     env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET xvfb-run -a sh -c 'LABENCIO_TEST_DISPLAY="$DISPLAY" python3 tests/console.py'
 
-The integration tests use loopback simulators. They need Python 3 and pexpect. The installer tests need Linux with systemd-socket-activate and systemd-socket-proxyd. The Linux GUI test additionally uses Xvfb, xdotool and Pillow under a disposable display. Do not point that test at an interactive desktop.
+The integration tests use loopback simulators. They need Python 3, pexpect and OpenSSL. The installer tests need Linux with systemd-socket-activate and systemd-socket-proxyd. The Linux GUI test additionally uses Xvfb, xdotool and Pillow under a disposable display. Do not point that test at an interactive desktop.
 
 ## One-time network boot
 

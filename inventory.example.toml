@@ -8,8 +8,10 @@ wake = true
 # power = "node-amt"
 # boot = "node-amt"
 
-# Only enable plaintext AMT on a trusted network.
+# Select one transport. Verify the TLS public key independently.
+# Only enable plaintext AMT on an isolated trusted network.
 # [providers.node-amt]
 # type = "amt"
 # address = "ssh:node"
+# tls_spki_sha256 = "<base64 SHA-256 of DER SubjectPublicKeyInfo>"
 # allow_plaintext = true
