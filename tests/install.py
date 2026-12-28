@@ -19,6 +19,7 @@ cmd=args[-1]
 file=Path(os.environ['HOME'])/'state'
 s=json.loads(file.read_text())
 if args[0].endswith('ssh'):
+    if s['manual']: assert 'node' not in args and 'efibootmgr' not in cmd
     if cmd.startswith('grep -ilx'): print('eth0')
     elif cmd=='uname -m': print('aarch64' if s['arm'] else 'x86_64')
     elif cmd=='LC_ALL=C efibootmgr':
@@ -81,7 +82,7 @@ file.write_text(json.dumps(s))
 '''
 
 class Install(TestCase):
-    def simulate(self,mode,wrong=False,move=False,interrupt=False,arm=False):
+    def simulate(self,mode,wrong=False,move=False,interrupt=False,arm=False,manual=False):
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
             for name in ['config','networks','inventory']:
@@ -95,10 +96,10 @@ class Install(TestCase):
                 (base/name).write_text(FAKE)
                 (base/name).chmod(0o700)
             state=base/'state'
-            state.write_text(json.dumps(dict(arm=arm,pkts=[0]*32,step=0,wrong=wrong,move=move,started=False,reboot=False)))
+            state.write_text(json.dumps(dict(arm=arm,manual=manual,pkts=[0]*32,step=0,wrong=wrong,move=move,started=False,reboot=False)))
             env=dict(os.environ,PATH=d,HOME=d,XDG_STATE_HOME=d,LABENCIO_CONFIG=str(base/'config.toml'))
             def start(op):
-                proc=pexpect.spawn('./target/release/labencio',['install']+([] if op=='install' else ['--'+op])+['node'],env=env,encoding='utf8',timeout=18)
+                proc=pexpect.spawn('./target/release/labencio',['install']+(['--manual','arm64','4'] if manual and op=='install' else [] if op=='install' else ['--'+op])+['node'],env=env,encoding='utf8',timeout=18)
                 proc.expect('switch password')
                 proc.sendline('test')
                 proc.expect('to continue:')
@@ -127,7 +128,7 @@ class Install(TestCase):
                 self.assertEqual(proc.exitstatus,0,proc.before)
             s=json.loads(state.read_text())
             self.assertEqual(s['step'],0)
-            self.assertEqual(s['reboot'],mode=='install')
+            self.assertEqual(s['reboot'],mode=='install' and not manual)
             self.assertFalse(record.exists())
             if not interrupt: self.assertTrue(s['stopped'])
     def test_exclusions(self):
@@ -145,11 +146,15 @@ class Install(TestCase):
             for name in ['runner', 'runner.local', 'RUNNER', '10.52.0.25']:
                 refused('excluded from PXE', 'pxe', '--check', name)
                 refused('excluded from PXE', 'install', name)
+            for port in ['6','7']:
+                refused('reserved', 'install', '--manual', 'arm64', port, 'node')
             network = base/'networks.toml'
             network.write_text(network.read_text().replace('[pxe]', '[pxe]\nexcluded_macs=["02:00:00:00:00:10"]'))
             refused('excluded from PXE', 'install', '--test', 'node')
             refused('excluded from PXE', 'pxe', 'node')
 
+    def test_manual(self): self.simulate('install',arm=True,manual=True)
+    def test_manual_restore(self): self.simulate('install',arm=True,manual=True,interrupt=True)
     def test_arm_local(self): self.simulate('install',arm=True)
     def test_isolation(self): self.simulate('test')
     def test_identity(self): self.simulate('test',wrong=True)

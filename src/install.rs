@@ -257,6 +257,18 @@ impl Session<'_> {
         );
         Ok(ports)
     }
+    fn manual_ports(&self, sw: &Switch, device: &str, port: u8) -> Result<Ports> {
+        let (server_port, uplink_port) =
+            discover(sw, &self.p.server, self.server_mac, Some(device))?;
+        let ports = Ports {
+            port,
+            server_port,
+            uplink_port,
+        };
+        Plan::new(ports, self.p.vlan, &self.p.layout)?;
+        println!("Manual target {} ({}) on port {port} (verify physically), detected {} on {server_port}, uplink on {uplink_port}", self.target, self.mac, self.p.server);
+        Ok(ports)
+    }
     fn isolated(&self, cmd: &str, tty: bool) -> Command {
         let mut c = ssh();
         if tty {
@@ -318,7 +330,22 @@ fn subnet(pxe: &str, lan: &str) -> Result<(Ipv4Addr, Ipv4Addr)> {
 }
 
 pub fn run(args: &[String]) -> Result<()> {
+    let manual = match args {
+        [flag, arch, port, _, ..] if flag == "--manual" || flag == "--manual-check" => {
+            ensure!(args.len() == 4, "Expected ARCH PORT HOST");
+            let machine = match arch.as_str() {
+                "arm64" => "aarch64",
+                "amd64" => "x86_64",
+                _ => bail!("Expected arm64 or amd64"),
+            };
+            let n = port.parse::<u8>()?;
+            ensure!((1..=8).contains(&n), "Expected switch port 1-8");
+            Some((machine, n))
+        }
+        _ => None,
+    };
     let (mode, name) = match args {
+        [flag, _, _, name, ..] if manual.is_some() => (flag.as_str(), name),
         [name] if !name.starts_with('-') => ("install", name),
         [flag, name]
             if matches!(
@@ -346,6 +373,9 @@ pub fn run(args: &[String]) -> Result<()> {
         .context("Configure [pxe] in networks.toml")?;
     net.client(p.switch)?;
     let expected = baseline(&p.layout, p.vlan)?;
+    if let Some((_, port)) = manual {
+        p.layout.check_port(port)?;
+    }
     ensure!(
         p.switch.is_private()
             && wake::valid_host(&p.server)
@@ -408,36 +438,52 @@ pub fn run(args: &[String]) -> Result<()> {
         "Invalid NAS path"
     );
     let device = interface(&p.server, &server_mac)?;
-    let machine = remote(name, "uname -m")?;
+    let machine = match manual {
+        Some((machine, _)) => machine.to_owned(),
+        None => remote(name, "uname -m")?,
+    };
     let (loader, grub, arch) = match machine.as_str() {
         "aarch64" => ("bootaa64.efi", "grubaa64.efi", "arm64"),
         "x86_64" => ("bootx64.efi", "grubx64.efi", "amd64"),
         other => bail!("Unsupported target architecture {other}"),
     };
-    let amt = matches!(
-        host.console.as_ref().and_then(|id| cfg.providers.get(id)),
-        Some(Provider::Amt { .. })
-    );
+    let amt = manual.is_none()
+        && matches!(
+            host.console.as_ref().and_then(|id| cfg.providers.get(id)),
+            Some(Provider::Amt { .. })
+        );
     println!(
         "Target {arch}, {loader}, {} console",
         if amt { "AMT" } else { "local" }
     );
     remote(&p.server,&format!("set -e; test -r {tree}/tftp/{loader}; test -r {tree}/tftp/{grub}; test -r {tree}/tftp/grub/grub.cfg; test -d {tree}/http; test ! -e /run/labencio-install; test -x /usr/lib/systemd/systemd-socket-proxyd; for t in dnsmasq busybox grub-script-check setpriv curl ip systemd-socket-activate; do command -v \"$t\"; done"))?;
-    let iface = interface(name, &mac)?;
-    let initial = remote(name, "LC_ALL=C efibootmgr")?;
-    let candidate = pxe::select_for(&initial, Some(&mac))?;
-    println!(
-        "{name} one-time boot candidate {}",
-        candidate.split('\t').next().unwrap().escape_default()
-    );
-    let candidate = candidate.to_owned();
+    let (iface, candidate) = if manual.is_none() {
+        let iface = interface(name, &mac)?;
+        let initial = remote(name, "LC_ALL=C efibootmgr")?;
+        let candidate = pxe::select_for(&initial, Some(&mac))?;
+        println!(
+            "{name} one-time boot candidate {}",
+            candidate.split('\t').next().unwrap().escape_default()
+        );
+        (iface, candidate.to_owned())
+    } else {
+        (String::new(), String::new())
+    };
     let sw = Switch::login(p)?;
     ensure!(
         sw.read()? == expected,
         "Switch differs from configured VLAN baseline"
     );
-    let ports = s.ports(&sw, Some(&device))?;
+    let detect = || match manual {
+        Some((_, port)) => s.manual_ports(&sw, &device, port),
+        None => s.ports(&sw, Some(&device)),
+    };
+    let ports = detect()?;
     let plan = Plan::new(ports, p.vlan, &p.layout)?;
+    if mode == "--manual-check" {
+        println!("Read-only server and switch checks passed. Target port supplied manually.");
+        return Ok(());
+    }
     if mode == "--check" {
         println!("Read-only checks passed. Port mappings match.");
         return Ok(());
@@ -500,46 +546,54 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         checked(tunnel.arg(&p.server))?;
         connected = true;
-        ensure!(
-            s.ports(&sw, Some(&device))? == ports,
-            "Switch path moved after confirmation"
-        );
+        ensure!(detect()? == ports, "Switch path moved after confirmation");
         check_interrupt()?;
-        checked(ssh().args([
-            "-tt",
-            name,
-            &format!("sudo ip addr add {client}/24 dev {iface} valid_lft 180 preferred_lft 180"),
-        ]))?;
+        if manual.is_none() {
+            checked(ssh().args([
+                "-tt",
+                name,
+                &format!(
+                    "sudo ip addr add {client}/24 dev {iface} valid_lft 180 preferred_lft 180"
+                ),
+            ]))?;
+        }
         Record::new(p, name, &mac, ports).save(&record)?;
         recorded = true;
         check_interrupt()?;
         plan.transition(&sw, false)?;
         sleep(Duration::from_secs(2));
-        ensure!(
-            output(&mut s.isolated(&format!("cat /sys/class/net/{iface}/address"), false))?
-                .eq_ignore_ascii_case(&mac),
-            "Wrong machine in isolated network"
-        );
-        check_interrupt()?;
-        ensure!(sw.read()? == *plan.isolated(), "Isolation changed");
-        if testing {
-            println!("Confirmed target SSH host key and NIC over isolated VLAN.");
-            return Ok(());
-        }
-        let entry = output(&mut s.isolated("LC_ALL=C efibootmgr", false))?;
-        ensure!(
-            pxe::select_for(&entry, Some(&mac))? == candidate,
-            "UEFI network entry changed"
-        );
-        let boot = &candidate[4..8];
-        remote(&p.server, &format!("test -f {path}/ready"))?;
-        ensure!(sw.read()? == *plan.isolated(), "Isolation changed");
-        let reboot=format!("set -e; export LC_ALL=C; test \"$(efibootmgr)\" = {}; sudo efibootmgr -n {boot} >/dev/null; efibootmgr | grep -ix \"BootNext: {boot}\"; sudo systemctl reboot --no-block",quote(&entry));
-        check_interrupt()?;
-        // Losing SSH during reboot is expected. Never reconnect possible PXE traffic to the LAN.
-        armed = true;
-        if checked(&mut s.isolated(&reboot, true)).is_err() {
-            eprintln!("Boot status uncertain. Check console and clear any pending BootNext before restoring LAN.");
+        if manual.is_some() {
+            remote(&p.server, &format!("test -f {path}/ready"))?;
+            ensure!(sw.read()? == *plan.isolated(), "Isolation changed");
+            armed = true;
+            println!("Isolated PXE ready. Power on {} and select UEFI IPv4 PXE for {}. No automatic reboot.", name, mac);
+        } else {
+            ensure!(
+                output(&mut s.isolated(&format!("cat /sys/class/net/{iface}/address"), false))?
+                    .eq_ignore_ascii_case(&mac),
+                "Wrong machine in isolated network"
+            );
+            check_interrupt()?;
+            ensure!(sw.read()? == *plan.isolated(), "Isolation changed");
+            if testing {
+                println!("Confirmed target SSH host key and NIC over isolated VLAN.");
+                return Ok(());
+            }
+            let entry = output(&mut s.isolated("LC_ALL=C efibootmgr", false))?;
+            ensure!(
+                pxe::select_for(&entry, Some(&mac))? == candidate,
+                "UEFI network entry changed"
+            );
+            let boot = &candidate[4..8];
+            remote(&p.server, &format!("test -f {path}/ready"))?;
+            ensure!(sw.read()? == *plan.isolated(), "Isolation changed");
+            let reboot=format!("set -e; export LC_ALL=C; test \"$(efibootmgr)\" = {}; sudo efibootmgr -n {boot} >/dev/null; efibootmgr | grep -ix \"BootNext: {boot}\"; sudo systemctl reboot --no-block",quote(&entry));
+            check_interrupt()?;
+            // Losing SSH during reboot is expected. Never reconnect possible PXE traffic to the LAN.
+            armed = true;
+            if checked(&mut s.isolated(&reboot, true)).is_err() {
+                eprintln!("Boot status uncertain. Check console and clear any pending BootNext before restoring LAN.");
+            }
         }
         if amt {
             viewer(tmp.path(), name)?;
