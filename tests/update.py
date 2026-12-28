@@ -12,7 +12,11 @@ import tempfile
 
 with tempfile.TemporaryDirectory() as root:
     home = Path(root)
-    dest = home / ".local/bin/labencio"
+    # macOS can return /var for an executable under /private/var.
+    # Exercise an aliased parent directory on all platforms.
+    alias = home / "alias"
+    alias.symlink_to(home, target_is_directory=True)
+    dest = alias / ".local/bin/labencio"
     dest.parent.mkdir(parents=True)
     shutil.copy2("target/release/labencio", dest)
     env = dict(os.environ, HOME=root, PATH=root + os.pathsep + os.environ["PATH"])
@@ -61,4 +65,3 @@ esac
     prepare("99.0.0")
     assert b"Installed" in run()
     assert subprocess.check_output([dest, "--version"]).strip() == b"labencio 99.0.0"
-

@@ -137,7 +137,7 @@ fn verify(bytes: &[u8], expected: &str) -> Result<()> {
     Ok(())
 }
 pub(super) fn install(p: &Plan) -> Result<String> {
-    let path = env::current_exe()?;
+    let path = env::current_exe()?.canonicalize()?;
     let home = PathBuf::from(env::var_os("HOME").context("HOME is unset")?);
     let dest = home.join(".local/bin/labencio");
     ensure!(
