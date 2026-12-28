@@ -13,7 +13,7 @@ has an ad hoc signature and is not notarized by Apple.
 
 From the download directory, set the archive name to match your platform.
 
-    archive=labencio-v0.4.0-x86_64-unknown-linux-gnu.tar.gz
+    archive=labencio-v0.5.0-x86_64-unknown-linux-gnu.tar.gz
     grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &&
         tar -xzf "$archive" &&
         cd "${archive%.tar.gz}" &&
@@ -26,8 +26,21 @@ OpenSSH and curl are required for management operations. No Labencio command req
 
 ## Live desktop on GNOME
 
-The optional Linux desktop uses a Rust renderer, GTK 4 and VTE. Build it from
-source. The default CLI build keeps its original dependencies. On Ubuntu add
+The Linux desktop archive includes the CLI, Rust wallpaper renderer, GTK 4
+dashboard and VTE terminal. Choose the **desktop** archive for GNOME or
+the standard archive for CLI use. Both editions install the same executable
+name. To install on Ubuntu 24.04 with an existing Labencio configuration, run
+these commands from the download directory. Substitute aarch64 for x86_64
+on ARM64.
+
+    archive=labencio-desktop-v0.5.0-x86_64-unknown-linux-gnu.tar.gz
+    grep -F "  $archive" SHA256SUMS | sha256sum -c - &&
+        tar -xzf "$archive" &&
+        cd "${archive%.tar.gz}" &&
+        sudo apt-get install libgtk-4-1 libvte-2.91-gtk4-0 fonts-dejavu-core iproute2 iputils-ping openssh-client curl &&
+        desktop/install.sh
+
+To build the desktop from source on Ubuntu, add
 `libgtk-4-dev libvte-2.91-gtk4-dev pkg-config fonts-dejavu-core iproute2
 iputils-ping openssh-client curl` to the normal build and runtime tools.
 
