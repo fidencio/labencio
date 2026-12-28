@@ -175,7 +175,9 @@ impl Ui {
                 );
             }
             if self.stale {
-                l.text(1910, 74, 410, "Stale readings", 30, "warning")
+                if matches!(self.update, UpdateState::Idle) {
+                    l.text(1490, 74, 410, "Stale readings", 30, "warning")
+                }
             }
         }
         let y = if detail.is_some() { 64 } else { 34 };
@@ -192,7 +194,9 @@ impl Ui {
             l.put(&button("Cancel", tx, || Event::Cancel), 2610, y, 300, 86);
         } else {
             let quit = button("Quit app", tx, || Event::Quit);
-            quit.set_sensitive(self.busy.is_empty());
+            quit.set_sensitive(
+                self.busy.is_empty() && !matches!(self.update, UpdateState::Working(_)),
+            );
             if let Some(d) = detail {
                 l.put(&button("Refresh", tx, || Event::Refresh), 1930, 64, 222, 86);
                 if d.kind != Kind::Local && d.ip.is_some() {
@@ -213,6 +217,44 @@ impl Ui {
                 }
                 l.put(&quit, 2686, 64, 248, 86);
             } else {
+                match &self.update {
+                    UpdateState::Idle => {
+                        let check = button("Update Labencio", tx, || Event::CheckUpdate);
+                        check.set_sensitive(self.busy.is_empty());
+                        l.put(&check, 1930, 34, 385, 80);
+                    }
+                    UpdateState::Working(msg) => l.text(1550, 74, 740, msg, 30, "mint"),
+                    UpdateState::Available(plan) => {
+                        l.text(
+                            850,
+                            74,
+                            760,
+                            &format!("Labencio {} → {}", env!("CARGO_PKG_VERSION"), plan.version),
+                            30,
+                            "mint",
+                        );
+                        let install = button("Install", tx, || Event::InstallUpdate);
+                        install.set_sensitive(self.busy.is_empty());
+                        l.put(&install, 1650, 34, 300, 80);
+                        l.put(
+                            &button("Cancel", tx, || Event::DismissUpdate),
+                            1980,
+                            34,
+                            335,
+                            80,
+                        );
+                    }
+                    UpdateState::Notice(msg) => {
+                        l.text(244, 74, 1710, msg, 30, "grey");
+                        l.put(
+                            &button("Dismiss", tx, || Event::DismissUpdate),
+                            1980,
+                            34,
+                            335,
+                            80,
+                        );
+                    }
+                }
                 l.put(&button("Refresh", tx, || Event::Refresh), 2350, 34, 255, 80);
                 l.put(&quit, 2640, 34, 260, 80);
             }
@@ -567,7 +609,11 @@ impl Ui {
                     Event::Ask(op)
                 }
             });
-            b.set_sensitive(self.fresh(d) && !(op == Op::Wake && d.ssh));
+            b.set_sensitive(
+                !matches!(self.update, UpdateState::Working(_))
+                    && self.fresh(d)
+                    && !(op == Op::Wake && d.ssh),
+            );
             if op.hardware() {
                 b.add_css_class("danger")
             }

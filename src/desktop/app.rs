@@ -6,7 +6,17 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use vte4::prelude::*;
 mod view;
 
+enum UpdateState {
+    Idle,
+    Working(&'static str),
+    Available(update::Plan),
+    Notice(String),
+}
 enum Event {
+    CheckUpdate,
+    InstallUpdate,
+    DismissUpdate,
+    UpdateResult(UpdateState),
     More,
     Map,
     Select(String),
@@ -37,6 +47,7 @@ struct Ui {
     busy: BTreeSet<String>,
     messages: BTreeMap<String, String>,
     quitting: bool,
+    update: UpdateState,
     stale: bool,
     size: (i32, i32),
     page: usize,
@@ -169,6 +180,47 @@ impl Ui {
     fn handle(&mut self, event: Event) -> bool {
         use Event::*;
         match event {
+            CheckUpdate | InstallUpdate => {
+                if !self.busy.is_empty() {
+                    return false;
+                }
+                let plan = match (&self.update, event) {
+                    (UpdateState::Idle, CheckUpdate) => None,
+                    (UpdateState::Available(p), InstallUpdate) => Some(p.clone()),
+                    _ => return false,
+                };
+                self.update = UpdateState::Working(if plan.is_some() {
+                    "Installing…"
+                } else {
+                    "Checking…"
+                });
+                let tx = self.tx.clone();
+                thread::spawn(move || {
+                    let result = if let Some(plan) = plan {
+                        update::install(&plan).map(UpdateState::Notice)
+                    } else {
+                        update::check().map(|plan| match plan {
+                            Some(plan) => UpdateState::Available(plan),
+                            None => UpdateState::Notice(format!(
+                                "Labencio {} is up to date.",
+                                env!("CARGO_PKG_VERSION")
+                            )),
+                        })
+                    };
+                    let state = result
+                        .unwrap_or_else(|e| UpdateState::Notice(format!("Update failed. {e}")));
+                    let _ = tx.send(UpdateResult(state));
+                });
+            }
+            UpdateResult(state) => {
+                self.update = state;
+                return self.device().is_none();
+            }
+            DismissUpdate => {
+                if !matches!(self.update, UpdateState::Working(_)) {
+                    self.update = UpdateState::Idle
+                }
+            }
             More => self.page += 1,
             Map => self.select(String::new()),
             Select(name) => self.select(name),
@@ -189,7 +241,7 @@ impl Ui {
                 return false;
             }
             Quit => {
-                if !self.busy.is_empty() {
+                if !self.busy.is_empty() || matches!(self.update, UpdateState::Working(_)) {
                     return false;
                 }
                 if self.sessions.is_empty() {
@@ -231,6 +283,9 @@ impl Ui {
             }
             Ask(op) => self.pending = Some(op),
             Run(target, op, secret) => {
+                if matches!(self.update, UpdateState::Working(_)) {
+                    return false;
+                }
                 if target != self.selected {
                     return false;
                 }
@@ -352,6 +407,7 @@ fn start(app: &gtk::Application, test: bool) -> Result<()> {
         busy: BTreeSet::new(),
         messages: BTreeMap::new(),
         quitting: false,
+        update: UpdateState::Idle,
         stale,
         css,
         size: (1440, 900),

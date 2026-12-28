@@ -24,6 +24,20 @@ From the download directory, set the archive name to match your platform.
 Add ~/.local/bin to your PATH. See the configuration steps below.
 OpenSSH and curl are required for management operations. No Labencio command requires Python at runtime.
 
+## Updating Labencio
+
+Run `labencio update --check` to check GitHub for a newer stable release.
+Run `labencio update` to install it, or use **Update Labencio** on the
+dashboard map and select **Install** after reviewing the version.
+
+Updates preserve the current edition and architecture. They require curl,
+tar and a writable user installation at `~/.local/bin/labencio`. The updater
+checks the GitHub release asset's SHA-256 digest and runs the new binary's
+version check before atomically replacing the executable. It leaves your
+configuration, installer files and shortcuts untouched. The desktop edition
+restarts the wallpaper service if active. Quit and reopen the dashboard when
+you finish any SSH sessions. Checks run only on request.
+
 ## Live desktop on GNOME
 
 The Linux desktop archive includes the CLI, Rust wallpaper renderer, GTK 4
