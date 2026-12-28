@@ -28,6 +28,8 @@ pub(super) struct Pxe {
     username: String,
     #[serde(default)]
     switch_keyring: bool,
+    #[serde(default)]
+    layout: switch::Layout,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -216,7 +218,7 @@ impl Session<'_> {
             uplink_port,
         };
         ensure!(other == uplink_port, "Expected a common uplink");
-        Plan::new(ports, self.p.vlan)?;
+        Plan::new(ports, self.p.vlan, &self.p.layout)?;
         println!(
             "Detected {} on port {port}, {} on port {server_port}, uplink on port {uplink_port}",
             self.target, self.p.server
@@ -241,7 +243,7 @@ impl Session<'_> {
     }
     fn restore(&self) -> Result<()> {
         let ports = Record::load(self.record, self.p, self.target, self.mac)?;
-        let plan = Plan::new(ports, self.p.vlan)?;
+        let plan = Plan::new(ports, self.p.vlan, &self.p.layout)?;
         let sw = Switch::login(self.p)?;
         println!(
             "Restoring {} port {} from VLAN {}",
@@ -307,6 +309,7 @@ pub fn run(args: &[String]) -> Result<()> {
         .as_ref()
         .context("Configure [pxe] in networks.toml")?;
     net.client(p.switch)?;
+    let expected = baseline(&p.layout, p.vlan)?;
     ensure!(
         p.switch.is_private()
             && wake::valid_host(&p.server)
@@ -316,7 +319,7 @@ pub fn run(args: &[String]) -> Result<()> {
     );
     if mode == "--check-switch" {
         ensure!(
-            Switch::login(p)?.read()? == baseline(),
+            Switch::login(p)?.read()? == expected,
             "Unexpected VLAN baseline"
         );
         println!("Switch matches saved baseline. No settings changed.");
@@ -374,11 +377,11 @@ pub fn run(args: &[String]) -> Result<()> {
     pxe::run(&["--check".into(), name.clone()])?;
     let sw = Switch::login(p)?;
     ensure!(
-        sw.read()? == baseline(),
-        "Expected only VLAN 1, all eight ports untagged with PVID 1"
+        sw.read()? == expected,
+        "Switch differs from configured VLAN baseline"
     );
     let ports = s.ports(&sw, Some(&device))?;
-    let plan = Plan::new(ports, p.vlan)?;
+    let plan = Plan::new(ports, p.vlan, &p.layout)?;
     if mode == "--check" {
         println!("Read-only checks passed. Port mappings match.");
         return Ok(());

@@ -199,8 +199,15 @@ networks.example.toml into networks.toml. Set the server inventory name,
 NAS tree, switch address, VLAN ID and isolated subnet. Labencio reads the
 server IP and Ethernet MAC from inventory and discovers its interface.
 Older releases reject the new section. Upgrade before adding it.
-Use a dedicated switch with 802.1Q enabled, only VLAN 1, all eight ports
-untagged with PVID 1, and no link aggregation. Leave the uplink untouched.
+Enable 802.1Q and disable link aggregation. By default Labencio expects
+all eight ports untagged on VLAN 1 with PVID 1. For a shared switch, describe
+the exact existing table in `[pxe.layout]` as shown in networks.example.toml.
+Each permanent VLAN is tagged on the uplink. An optional `access_port`
+removes that reserved port from VLAN 1 and sets its PVID in the expected
+table. A reserved port can also stay on VLAN 1. Labencio never provisions
+these permanent VLANs. It checks the table before setup and during recovery.
+Keep the same configuration until the session has been restored.
+Reserved ports cannot be used for the installation target or server.
 Run one installation at a time and avoid concurrent switch administration.
 
 The workstation requires curl and OpenSSH. The target needs Intel AMT

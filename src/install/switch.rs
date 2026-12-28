@@ -206,11 +206,75 @@ pub(super) struct State {
     rows: BTreeMap<u16, (String, u8, u8)>,
     pvids: [u16; 8],
 }
-pub(super) fn baseline() -> State {
-    State {
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Layout {
+    uplink: Option<u8>,
+    #[serde(default)]
+    reserved_ports: Vec<u8>,
+    #[serde(default)]
+    vlans: Vec<PermanentVlan>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PermanentVlan {
+    id: u16,
+    name: String,
+    access_port: Option<u8>,
+}
+
+impl Layout {
+    pub(super) fn check_port(&self, port: u8) -> Result<()> {
+        ensure!(
+            !self.reserved_ports.contains(&port) && Some(port) != self.uplink,
+            "Port {port} is reserved and cannot be used for PXE"
+        );
+        Ok(())
+    }
+}
+
+pub(super) fn baseline(layout: &Layout, vid: u16) -> Result<State> {
+    ensure!((2..=4094).contains(&vid), "Invalid PXE VLAN");
+    let mut state = State {
         rows: BTreeMap::from([(1, ("Default".into(), 0, 255))]),
         pvids: [1; 8],
+    };
+    for &port in &layout.reserved_ports {
+        ensure!((1..=8).contains(&port), "Invalid reserved port");
     }
+    if let Some(up) = layout.uplink {
+        ensure!(
+            (1..=8).contains(&up) && !layout.reserved_ports.contains(&up),
+            "Invalid VLAN uplink"
+        );
+    }
+    for vlan in &layout.vlans {
+        let up = layout.uplink.context("Permanent VLANs require an uplink")?;
+        ensure!(
+            (2..=4094).contains(&vlan.id)
+                && vlan.id != vid
+                && !state.rows.contains_key(&vlan.id)
+                && !vlan.name.is_empty(),
+            "Invalid or conflicting permanent VLAN"
+        );
+        let mut access = 0;
+        if let Some(port) = vlan.access_port {
+            ensure!(
+                layout.reserved_ports.contains(&port),
+                "Reserve VLAN access port {port}"
+            );
+            let pvid = &mut state.pvids[usize::from(port - 1)];
+            ensure!(*pvid == 1, "Duplicate VLAN access port {port}");
+            *pvid = vlan.id;
+            access = 1 << (port - 1);
+            state.rows.get_mut(&1).unwrap().2 &= !access;
+        }
+        state
+            .rows
+            .insert(vlan.id, (vlan.name.clone(), 1 << (up - 1), access));
+    }
+    Ok(state)
 }
 fn decode(q: &str, p: &str) -> Result<State> {
     let q = table(q, "var qvlan_ds")?;
@@ -262,7 +326,7 @@ impl Vlan for Switch {
 }
 pub(super) struct Plan([State; 4]);
 impl Plan {
-    pub fn new(ports: Ports, vid: u16) -> Result<Self> {
+    pub fn new(ports: Ports, vid: u16, layout: &Layout) -> Result<Self> {
         let Ports {
             port,
             server_port,
@@ -275,18 +339,22 @@ impl Plan {
                 && port != server_port
                 && port != uplink_port
                 && server_port != uplink_port
-                && (2..=4094).contains(&vid),
-            "Conflicting ports or invalid VLAN"
+                && layout.uplink.is_none_or(|up| up == uplink_port)
+                && !layout.reserved_ports.contains(&uplink_port),
+            "Conflicting ports or unexpected uplink"
         );
         let mask = 1 << (port - 1);
-        let mut both = baseline();
+        layout.check_port(port)?;
+        layout.check_port(server_port)?;
+        let base = baseline(layout, vid)?;
+        let mut both = base.clone();
         both.rows
             .insert(vid, ("PXE".into(), 1 << (server_port - 1), mask));
         let mut pvid = both.clone();
         pvid.pvids[usize::from(port - 1)] = vid;
         let mut isolated = pvid.clone();
         isolated.rows.get_mut(&1).unwrap().2 ^= mask;
-        Ok(Self([baseline(), both, pvid, isolated]))
+        Ok(Self([base, both, pvid, isolated]))
     }
     pub fn isolated(&self) -> &State {
         &self.0[3]
@@ -316,7 +384,7 @@ impl Plan {
         }
         format!(
             "qvlanSet.cgi?selVlans={}&qvlan_del=Delete",
-            a.rows.keys().max().unwrap()
+            a.rows.keys().find(|id| !b.rows.contains_key(id)).unwrap()
         )
     }
     pub fn transition(&self, sw: &impl Vlan, restore: bool) -> Result<()> {
@@ -354,7 +422,10 @@ mod tests {
         let base = "state:1,portNum:8,vids:[1],count:1,lagIds:[0,0,0,0,0,0,0,0],";
         let q = format!("var qvlan_ds = {{{base}names:['Default'],tagMbrs:[0],untagMbrs:[0xFF]}};");
         let p = format!("var pvid_ds = {{{base}mbrs:[0xFF],pvids:[1,1,1,1,1,1,1,1]}};");
-        assert_eq!(decode(&q, &p).unwrap(), baseline());
+        assert_eq!(
+            decode(&q, &p).unwrap(),
+            baseline(&Layout::default(), 100).unwrap()
+        );
         for bad in [
             q.replace("state:1", "state:0"),
             q.replace("0xFF", "0xFD"),
@@ -381,11 +452,12 @@ mod tests {
                     server_port,
                     uplink_port
                 },
-                100
+                100,
+                &Layout::default(),
             )
             .is_err());
         }
-        let plan = Plan::new(ports(), 100).unwrap();
+        let plan = Plan::new(ports(), 100, &Layout::default()).unwrap();
         let add = plan.change(0, 1);
         for part in ["selType_4=0", "selType_8=1", "selType_1=2"] {
             assert!(add.contains(part));
@@ -422,8 +494,79 @@ mod tests {
         }
     }
     #[test]
+    fn permanent_vlans() {
+        let mut layout: Layout = toml::from_str(
+            r#"
+            uplink = 1
+            reserved_ports = [7, 8]
+            vlans = [
+                {id = 90, name = "active", access_port = 8},
+                {id = 191, name = "staged"},
+            ]
+        "#,
+        )
+        .unwrap();
+        let ports = Ports {
+            server_port: 5,
+            ..ports()
+        };
+        let plan = Plan::new(ports, 100, &layout).unwrap();
+        assert_eq!(plan.0[0].rows[&1].2, 0x7f);
+        assert_eq!(plan.isolated().rows[&1].2, 0x77);
+        for state in &plan.0 {
+            assert_eq!(state.rows[&90], ("active".into(), 1, 128));
+            assert_eq!(state.rows[&191], ("staged".into(), 1, 0));
+            assert_eq!(state.pvids[6..], [1, 90]);
+        }
+        assert_eq!(
+            plan.change(1, 0),
+            "qvlanSet.cgi?selVlans=100&qvlan_del=Delete"
+        );
+        let sw = Fake {
+            plan: &plan,
+            index: Cell::new(0),
+            ignore: false,
+        };
+        plan.transition(&sw, false).unwrap();
+        for i in 0..4 {
+            sw.index.set(i);
+            plan.transition(&sw, true).unwrap();
+            assert_eq!(sw.read().unwrap(), plan.0[0]);
+        }
+        for port in [7, 8] {
+            assert!(Plan::new(Ports { port, ..ports }, 100, &layout).is_err());
+            assert!(Plan::new(
+                Ports {
+                    server_port: port,
+                    ..ports
+                },
+                100,
+                &layout
+            )
+            .is_err());
+        }
+        assert!(Plan::new(
+            Ports {
+                uplink_port: 2,
+                ..ports
+            },
+            100,
+            &layout
+        )
+        .is_err());
+        assert!(Plan::new(ports, 90, &layout).is_err());
+        layout.vlans[1].access_port = Some(7);
+        assert!(Plan::new(ports, 100, &layout)
+            .unwrap()
+            .transition(&sw, false)
+            .is_err());
+        layout.vlans[1].access_port = Some(8);
+        assert!(baseline(&layout, 100).is_err());
+    }
+
+    #[test]
     fn restore_every_partial_state() {
-        let plan = Plan::new(ports(), 100).unwrap();
+        let plan = Plan::new(ports(), 100, &Layout::default()).unwrap();
         let mut sw = Fake {
             plan: &plan,
             index: Cell::new(0),
@@ -434,7 +577,10 @@ mod tests {
         for i in 0..4 {
             sw.index.set(i);
             plan.transition(&sw, true).unwrap();
-            assert_eq!(sw.read().unwrap(), baseline());
+            assert_eq!(
+                sw.read().unwrap(),
+                baseline(&Layout::default(), 100).unwrap()
+            );
         }
         sw.ignore = true;
         assert!(plan.transition(&sw, false).is_err());

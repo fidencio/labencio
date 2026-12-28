@@ -21,3 +21,12 @@ vlan = 100
 subnet = "192.168.100.0/24"
 # username = "admin"
 # switch_keyring = true  # Linux with Secret Service
+
+# Optional expected switch table.
+# [pxe.layout]
+# uplink = 1
+# reserved_ports = [7, 8]
+# vlans = [
+#     { id = 90, name = "runner-a", access_port = 8 },
+#     { id = 91, name = "runner-b" }, # uplink only, port 7 still on VLAN 1
+# ]
