@@ -1,4 +1,4 @@
-from management import Mock, HTTPServer, threading, seen
+from management import Mock, HTTPServer, threading, seen, encrypted
 """Run via private xvfb-run. Requires pexpect, Pillow and xdotool."""
 import hashlib, os, socket, struct, subprocess, tempfile, time
 from pathlib import Path
@@ -115,15 +115,36 @@ def test(config,op):
     finally:
         proc.close(force=True)
 
-with tempfile.TemporaryDirectory() as d,socket.socket() as srv:
+for tls in [False, True]:
+  with tempfile.TemporaryDirectory() as d,socket.socket() as srv:
+    seen.clear()
     srv.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-    srv.bind(('127.0.0.1',16994))
+    srv.bind(('127.0.0.1',16994+tls))
     srv.listen()
     srv.settimeout(12)
     config=Path(d)/'test.toml'
     config.write_text('[hosts.fake]\nconsole="fake"\nboot="fake"\npower="fake"\n[providers.fake]\ntype="amt"\naddress="127.0.0.1"\nallow_plaintext=true\n')
-    with HTTPServer(('127.0.0.1',16992),Mock) as http:
+    if tls:
+        import ssl
+        ctx,pin=encrypted(d)
+        config.write_text(config.read_text().replace('allow_plaintext=true',f'tls_spki_sha256="{pin}"'))
+        srv=ctx.wrap_socket(srv,server_side=True)
+        bad=Path(d)/'bad.toml'
+        bad.write_text(config.read_text().replace(pin,'A'*43+'='))
+        cmd=subprocess.Popen(['target/release/labencio','kvm','--check','fake'],
+            env=dict(os.environ,LABENCIO_CONFIG=str(bad)),stderr=subprocess.PIPE,text=True)
+        try:
+            srv.accept()
+            raise AssertionError('Accepted untrusted TLS key')
+        except ssl.SSLError:
+            pass
+        err=cmd.communicate(timeout=6)[1]
+        assert cmd.returncode and 'does not match configured pin' in err,err
+    with HTTPServer(('127.0.0.1',16992+tls),Mock) as http:
+        if tls:
+            http.socket=ctx.wrap_socket(http.socket,server_side=True)
         threading.Thread(target=http.serve_forever,daemon=True).start()
         test(config,'kvm')
         test(config,'bios')
         http.shutdown()
+    srv.close()

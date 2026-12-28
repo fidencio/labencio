@@ -9,6 +9,7 @@ const IPS: &str = "http://intel.com/wbem/wscim/1/ips-schema/1/";
 const TRANSFER: &str = "http://schemas.xmlsoap.org/ws/2004/09/transfer";
 struct Client<'a> {
     url: String,
+    pin: Option<tls::Pin>,
     user: &'a str,
     pw: &'a str,
 }
@@ -71,9 +72,13 @@ impl Client<'_> {
             r#"<s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope" xmlns:a="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:w="http://schemas.dmtf.org/wbem/wsman/1/wsman.xsd" xmlns:n="{ENUM}" xmlns:p="{uri}"><s:Header><a:To>{}</a:To><w:ResourceURI s:mustUnderstand="true">{uri}</w:ResourceURI><a:ReplyTo><a:Address>http://schemas.xmlsoap.org/ws/2004/08/addressing/role/anonymous</a:Address></a:ReplyTo><a:Action s:mustUnderstand="true">{action}</a:Action><a:MessageID>uuid:{id}</a:MessageID>{select}</s:Header><s:Body>{body}</s:Body></s:Envelope>"#,
             self.url
         );
-        let mut cmd = Command::new("curl")
+        let mut curl = Command::new("curl");
+        curl.arg("-q");
+        if let Some(pin) = self.pin {
+            pin.curl(&mut curl);
+        }
+        let mut cmd = curl
             .args([
-                "-q",
                 "--noproxy",
                 "*",
                 "--digest",
@@ -208,9 +213,14 @@ fn bios_settings(obj: Node) -> Result<String> {
     }
     Ok(body + "</p:AMT_BootSettingData>")
 }
-pub fn execute(ip: Ipv4Addr, user: &str, pw: &str, a: Action) -> Result<()> {
+pub fn execute(ip: Ipv4Addr, pin: Option<tls::Pin>, user: &str, pw: &str, a: Action) -> Result<()> {
     let c = Client {
-        url: format!("http://{ip}:16992/wsman"),
+        pin,
+        url: if pin.is_some() {
+            format!("https://{ip}:16993/wsman")
+        } else {
+            format!("http://{ip}:16992/wsman")
+        },
         user,
         pw,
     };

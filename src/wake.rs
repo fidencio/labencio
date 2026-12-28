@@ -233,6 +233,10 @@ pub(super) fn overview(
         "HOST", "INTERNAL SSH", "EXTERNAL SSH", "WOL", "CONSOLE", "POWER", "BOOT", "AMT WEB (LAN)"
     );
     let provider = |route: Option<&String>| match route.and_then(|key| cfg.providers.get(key)) {
+        Some(super::Provider::Amt {
+            tls_spki_sha256: Some(_),
+            ..
+        }) => "AMT/TLS",
         Some(super::Provider::Amt { .. }) => "AMT",
         Some(super::Provider::External { .. }) => "external",
         None if route.is_some() => "missing",

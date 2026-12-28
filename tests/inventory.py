@@ -42,6 +42,15 @@ allow_plaintext = true
     client.chmod(0o700)
     for command in ["list","status"]:
         assert run(command).count("http://10.52.0.10:16992/")==1
+    plain=inv.read_text()
+    inv.write_text(plain.replace('allow_plaintext = true','tls_spki_sha256 = "'+'A'*43+'="'))
+    for command in ["list","status"]:
+        assert run(command).count("https://10.52.0.10:16993/")==1
+    assert run("status").count("AMT/TLS")==3
+    inv.write_text(inv.read_text()+'allow_plaintext = true\n')
+    run('kvm','--check','node',ok=False)
+    inv.write_text(plain.replace('allow_plaintext = true','tls_spki_sha256 = "bad"'))
+    run('list',ok=False)
     for bad in ['10.52.0.0','10.52.0.1','10.52.0.255','10.51.0.10']:
         inv.write_text(orig.replace('10.52.0.10',bad))
         run('list',ok=False)

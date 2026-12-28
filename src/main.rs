@@ -101,6 +101,7 @@ enum Provider {
         user: String,
         #[serde(default)]
         allow_plaintext: bool,
+        tls_spki_sha256: Option<tls::Pin>,
         keyring: Option<String>,
     },
     External {
@@ -157,15 +158,20 @@ impl Config {
         {
             if let Some(Provider::Amt {
                 address: target,
-                allow_plaintext: true,
+                allow_plaintext,
+                tls_spki_sha256,
                 ..
             }) = self.providers.get(route)
             {
+                if !allow_plaintext && tls_spki_sha256.is_none() {
+                    continue;
+                }
                 let ip = target
                     .strip_prefix("ssh:")
                     .and_then(|alias| self.hosts.get(alias)?.ip)
                     .or_else(|| address(target).ok());
                 urls.insert(match ip {
+                    Some(ip) if tls_spki_sha256.is_some() => format!("https://{ip}:16993/"),
                     Some(ip) => format!("http://{ip}:16992/"),
                     None => "unresolved".into(),
                 });
@@ -297,7 +303,7 @@ fn run() -> Result<()> {
         return wake::run(&args[1..]);
     }
     if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h") {
-        println!("Labencio — remote lab management\nlabencio list\nlabencio sync-ssh [--local] [--check|--apply]\nlabencio onboard [--check|--apply] [--passwordless-sudo] [--no-wake] [--external] [USER@]HOST.local\nlabencio status [HOST]\nlabencio external HOST [status|on|off]\nlabencio install [--ports|--check-switch|--check|--test|--restore] HOST\nlabencio install --manual-check ARCH PORT HOST\nlabencio install --manual ARCH PORT HOST [KEY.pub]\nlabencio install --live-key HOST KEY.pub\nlabencio pxe [--check] HOST\nlabencio wake [setup] HOST\nlabencio kvm|power-on|power-off|reboot|bios HOST\nAMT bios opens KVM and resets into firmware setup. Power-off, reboot and bios are abrupt.");
+        println!("Labencio — remote lab management\nlabencio list\nlabencio sync-ssh [--local] [--check|--apply]\nlabencio onboard [--check|--apply] [--passwordless-sudo] [--no-wake] [--external] [USER@]HOST.local\nlabencio status [HOST]\nlabencio external HOST [status|on|off]\nlabencio install [--ports|--check-switch|--check|--test|--restore] HOST\nlabencio install --manual-check ARCH PORT HOST\nlabencio install --manual ARCH PORT HOST [KEY.pub]\nlabencio install --live-key HOST KEY.pub\nlabencio pxe [--check] HOST\nlabencio wake [setup] HOST\nlabencio kvm --check HOST\nlabencio kvm|power-on|power-off|reboot|bios HOST\nAMT bios opens KVM and resets into firmware setup. Power-off, reboot and bios are abrupt.");
         return Ok(());
     }
     let inventory = args == ["list"] || args == ["status"];
@@ -328,8 +334,9 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
-    ensure!(args.len() == 2, "Expected COMMAND HOST");
-    let (op, host) = (&args[0], &args[1]);
+    let check_kvm = matches!(args.as_slice(), [op,flag,_] if op=="kvm" && flag=="--check");
+    ensure!(check_kvm || args.len() == 2, "Expected COMMAND HOST");
+    let (op, host) = (&args[0], args.last().unwrap());
     let a = Action::parse(op)?;
     let route = cfg
         .hosts
@@ -337,6 +344,10 @@ fn run() -> Result<()> {
         .context("Unknown host. See labencio list")?
         .route(a)?;
     let provider = cfg.providers.get(route).context("Unknown provider")?;
+    ensure!(
+        !check_kvm || matches!(provider, Provider::Amt { .. }),
+        "KVM check requires AMT"
+    );
     if a == Action::Bios && matches!(provider, Provider::Amt { .. }) {
         let h = &cfg.hosts[host];
         ensure!(
@@ -371,8 +382,13 @@ fn run() -> Result<()> {
             user,
             allow_plaintext,
             keyring,
+            tls_spki_sha256,
         } => {
-            ensure!(*allow_plaintext,"AMT 11 plaintext transport requires explicit allow_plaintext = true on a trusted LAN");
+            let pin = *tls_spki_sha256;
+            ensure!(
+                *allow_plaintext != pin.is_some(),
+                "Choose exactly one of tls_spki_sha256 or allow_plaintext = true"
+            );
             ensure!(
                 !user.is_empty()
                     && user
@@ -381,16 +397,24 @@ fn run() -> Result<()> {
                 "Invalid AMT user"
             );
             let ip = address(addr)?;
-            eprintln!("{host} → http://{ip}:16992/ • AMT without TLS, trusted LAN only");
+            if pin.is_some() {
+                eprintln!("{host} → https://{ip}:16993/ • pinned AMT TLS");
+            } else {
+                eprintln!("{host} → http://{ip}:16992/ • AMT without TLS, trusted LAN only");
+            }
+            if check_kvm {
+                return kvm::check(ip, pin);
+            }
             let pw = password(user, keyring.as_deref())?;
             match a {
                 Action::Kvm | Action::Bios => {
-                    let stream = kvm::connect(ip, user, &pw)?;
+                    let stream = kvm::connect(ip, pin, user, &pw)?;
                     let on_ready: Option<viewer::OnReady> = if a == Action::Bios {
                         let user = user.clone();
                         Some(Box::new(move || {
-                            wsman::execute(ip, &user, &pw, Action::Bios)?;
-                            Ok(Box::new(move || kvm::connect(ip, &user, &pw)) as viewer::Reconnect)
+                            wsman::execute(ip, pin, &user, &pw, Action::Bios)?;
+                            Ok(Box::new(move || kvm::connect(ip, pin, &user, &pw))
+                                as viewer::Reconnect)
                         }))
                     } else {
                         drop(pw);
@@ -398,7 +422,7 @@ fn run() -> Result<()> {
                     };
                     viewer::show(stream, host, on_ready)?
                 }
-                _ => wsman::execute(ip, user, &pw, a)?,
+                _ => wsman::execute(ip, pin, user, &pw, a)?,
             }
         }
     }

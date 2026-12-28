@@ -42,9 +42,13 @@ fn auth(s: &mut (impl Read + Write), method: u8, body: &[u8]) -> Result<(u8, Vec
     Ok((hdr[1], reply))
 }
 // Intel AMT redirection Digest authentication, method 4.
-fn login(s: &mut (impl Read + Write), user: &[u8], pw: &[u8]) -> Result<()> {
+fn greeting(s: &mut (impl Read + Write)) -> Result<()> {
     s.write_all(b"\x10\x01\0\0KVMR")?;
     ensure!(read::<4>(s)?[..2] == [0x11, 0], "KVM unavailable");
+    Ok(())
+}
+fn login(s: &mut (impl Read + Write), user: &[u8], pw: &[u8]) -> Result<()> {
+    greeting(s)?;
     let n = read::<9>(s)?[8] as usize;
     s.read_exact(&mut vec![0; n])?;
     ensure!(
@@ -112,13 +116,23 @@ fn login(s: &mut (impl Read + Write), user: &[u8], pw: &[u8]) -> Result<()> {
     Ok(())
 }
 
-pub fn connect(ip: Ipv4Addr, user: &str, pw: &str) -> Result<TcpStream> {
-    let mut stream =
-        TcpStream::connect_timeout(&SocketAddr::from((ip, 16994)), Duration::from_secs(6))
-            .context("AMT listener on 16994")?;
+use crate::tls::{Pin, Stream};
+fn open(ip: Ipv4Addr, pin: Option<Pin>) -> Result<Stream> {
+    let port = if pin.is_some() { 16995 } else { 16994 };
+    let stream = TcpStream::connect_timeout(&SocketAddr::from((ip, port)), Duration::from_secs(6))
+        .with_context(|| format!("AMT listener on {port}"))?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(Duration::from_secs(15)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    Stream::new(stream, ip, pin)
+}
+pub fn check(ip: Ipv4Addr, pin: Option<Pin>) -> Result<()> {
+    greeting(&mut open(ip, pin)?)?;
+    println!("AMT KVM greeting accepted.");
+    Ok(())
+}
+pub fn connect(ip: Ipv4Addr, pin: Option<Pin>, user: &str, pw: &str) -> Result<Stream> {
+    let mut stream = open(ip, pin)?;
     login(&mut stream, user.as_bytes(), pw.as_bytes())?;
     Ok(stream)
 }

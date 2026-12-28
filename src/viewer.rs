@@ -1,14 +1,7 @@
 use crate::rfb::{Frame, Input};
 use anyhow::{anyhow, Result};
 use softbuffer::{Context, Surface};
-use std::{
-    collections::HashMap,
-    io::BufReader,
-    net::{Shutdown, TcpStream},
-    num::NonZeroU32,
-    rc::Rc,
-    thread,
-};
+use std::{collections::HashMap, io::BufReader, net::Shutdown, num::NonZeroU32, rc::Rc, thread};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -21,9 +14,9 @@ use winit::{
 type Win = Rc<Window>;
 enum Event {
     Update(bool, Result<(Frame, bool)>),
-    Connected(Result<(BufReader<TcpStream>, Frame)>),
+    Connected(Result<(BufReader<crate::tls::Stream>, Frame)>),
 }
-pub type Reconnect = Box<dyn Fn() -> Result<TcpStream> + Send>;
+pub type Reconnect = Box<dyn Fn() -> Result<crate::tls::Stream> + Send>;
 pub type OnReady = Box<dyn FnOnce() -> Result<Reconnect>>;
 struct App {
     proxy: winit::event_loop::EventLoopProxy<Event>,
@@ -35,7 +28,7 @@ struct App {
     window: Option<Win>,
     surface: Option<Surface<Win, Win>>,
     frame: Frame,
-    input: Input<TcpStream>,
+    input: Input<crate::tls::Stream>,
     keys: HashMap<PhysicalKey, u32>,
     buttons: u8,
     pos: Option<(u16, u16)>,
@@ -317,7 +310,7 @@ impl ApplicationHandler<Event> for App {
         self.finish(el, r)
     }
 }
-pub fn show(mut stream: TcpStream, host: &str, on_ready: Option<OnReady>) -> Result<()> {
+pub fn show(mut stream: crate::tls::Stream, host: &str, on_ready: Option<OnReady>) -> Result<()> {
     let frame = crate::rfb::start(&mut stream)?;
     eprintln!(
         "{} × {}. Close the window to disconnect.",
@@ -358,7 +351,7 @@ pub fn show(mut stream: TcpStream, host: &str, on_ready: Option<OnReady>) -> Res
     Ok(())
 }
 
-fn fresh_console(connect: &Reconnect) -> Result<(BufReader<TcpStream>, Frame)> {
+fn fresh_console(connect: &Reconnect) -> Result<(BufReader<crate::tls::Stream>, Frame)> {
     let mut stream = connect()?;
     let mut frame = crate::rfb::start(&mut stream)?;
     let mut reader = BufReader::new(stream);
@@ -372,7 +365,7 @@ fn fresh_console(connect: &Reconnect) -> Result<(BufReader<TcpStream>, Frame)> {
     Err(anyhow!("No video after reconnect"))
 }
 fn read_frames(
-    mut reader: BufReader<TcpStream>,
+    mut reader: BufReader<crate::tls::Stream>,
     mut frame: Frame,
     proxy: winit::event_loop::EventLoopProxy<Event>,
     generation: bool,
