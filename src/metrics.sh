@@ -15,7 +15,21 @@ Darwin)
     disk=$(df -Pk /System/Volumes/Data | awk 'END {print $5}')
     boot=$(sysctl -n kern.boottime | awk '{print int($4)}')
     up=$(($(date +%s)-boot))
-    if command -v osx-cpu-temp >/dev/null; then temp=$(osx-cpu-temp | awk '{print int($1*1000)}'); fi
+    # Noninteractive SSH shells often omit Homebrew from PATH.
+    mac_temperature() {
+        PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
+        if command -v macmon >/dev/null; then
+            macmon pipe -s 1 -i 100 2>/dev/null |
+                plutil -extract temp.cpu_temp_avg raw -o - - 2>/dev/null
+        fi
+        if command -v osx-cpu-temp >/dev/null; then
+            osx-cpu-temp 2>/dev/null
+        fi
+    }
+    temp=$(mac_temperature | awk '
+        /^[0-9]+([.][0-9]+)?(°C)?$/ && $1+0 > 0 && $1+0 <= 150 {
+            printf "%.0f", $1*1000; exit
+        }')
     ;;
 Linux)
     iface=$(ip route get "$target" | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}')
@@ -44,4 +58,4 @@ Linux)
 esac
 rates=$(awk -v a="$start" -v b="$end" 'BEGIN {if(split(a,x)==2 && split(b,y)==2 && y[1]>=x[1] && y[2]>=x[2]) printf "%.0f %.0f",y[1]-x[1],y[2]-x[2]}')
 echo "net ${iface:--} ${rates:-- -}"
-echo "usage $kind $temp $disk $up ${cpu:--} ${ram:--}"
+echo "usage $kind ${temp:--} $disk $up ${cpu:--} ${ram:--}"

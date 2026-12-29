@@ -13,7 +13,7 @@ has an ad hoc signature and is not notarized by Apple.
 
 From the download directory, set the archive name to match your platform.
 
-    archive=labencio-v0.5.0-x86_64-unknown-linux-gnu.tar.gz
+    archive=labencio-v0.5.1-x86_64-unknown-linux-gnu.tar.gz
     grep -F "  $archive" SHA256SUMS | shasum -a 256 -c - &&
         tar -xzf "$archive" &&
         cd "${archive%.tar.gz}" &&
@@ -47,7 +47,7 @@ name. To install on Ubuntu 24.04 with an existing Labencio configuration, run
 these commands from the download directory. Substitute aarch64 for x86_64
 on ARM64.
 
-    archive=labencio-desktop-v0.5.0-x86_64-unknown-linux-gnu.tar.gz
+    archive=labencio-desktop-v0.5.1-x86_64-unknown-linux-gnu.tar.gz
     grep -F "  $archive" SHA256SUMS | sha256sum -c - &&
         tar -xzf "$archive" &&
         cd "${archive%.tar.gz}" &&
@@ -89,7 +89,10 @@ background in GNOME Settings.
   a successful login and probe. AMT indicates a management response. An
   em dash means a measurement is unavailable. CPU, memory, filesystem usage,
   uptime, temperature and network rates depend on OS support. ACPI identifies
-  a firmware thermal zone. Runner state uses the listener and worker processes.
+  a firmware thermal zone. On Apple Silicon, install `macmon` on the Mac
+  for average CPU temperature. The probe checks the SSH path and both
+  standard Homebrew bin directories, with `osx-cpu-temp` as a fallback.
+  Runner state uses the listener and worker processes.
 - The service uses read-only SSH probes with strict host key checking. Check
   aliases with `labencio sync-ssh --local --check`. The current snapshot and
   two PNG frames live under `$XDG_RUNTIME_DIR/labencio`. GNOME reads the
